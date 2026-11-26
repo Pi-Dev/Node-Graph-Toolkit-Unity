@@ -1,0 +1,7 @@
+{
+    "name": "PiDev.NodeGraph.Demos.Dialogue.Editor",
+    "rootNamespace": "PiDev.NodeGraph.Demos",
+    "references": ["PiDev.NodeGraph", "PiDev.NodeGraph.Editor"],
+    "includePlatforms": ["Editor"],
+    "autoReferenced": true
+}

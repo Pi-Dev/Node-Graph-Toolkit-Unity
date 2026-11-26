@@ -1,0 +1,14 @@
+{
+    "name": "PiDev.NodeGraph.Editor",
+    "rootNamespace": "PiDev.NodeGraph.Editor",
+    "references": ["PiDev.NodeGraph", "Unity.Newtonsoft.Json"],
+    "includePlatforms": ["Editor"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

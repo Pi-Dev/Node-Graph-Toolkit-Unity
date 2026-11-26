@@ -1,0 +1,487 @@
+using PiDev.NodeGraph.Views;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEditor;
+using UnityEngine;
+
+namespace PiDev.NodeGraph.Editor.Views
+{
+    /// <summary>Owns the node's serialized-property loop; the selection Inspector remains separate.</summary>
+    public class InspectorNodeDrawer : NodeDrawer
+    {
+        public class PropertyRule
+        {
+            // Null Draw hides the property. Unmapped properties use Unity's custom property drawers.
+            public Action<Rect, SerializedProperty> Draw;
+            public Func<SerializedProperty, float> Height;
+        }
+
+        public Dictionary<string, PropertyRule> PropertyDrawers { get; } = new Dictionary<string, PropertyRule>();
+        public Action<Rect> BeforePropertiesAction { get; set; }
+        public Action<Rect> AfterPropertiesAction { get; set; }
+        public float BeforePropertiesHeight { get; set; }
+        public float AfterPropertiesHeight { get; set; }
+        private readonly NodeGraphView graphView;
+        private readonly IInspectorNodePropertySource source;
+        private readonly List<PropertyLayout> propertyLayout = new List<PropertyLayout>();
+        private readonly Dictionary<(string name, PortDirection direction), float> portRows =
+            new Dictionary<(string name, PortDirection direction), float>();
+        private bool layoutValid;
+        private float cachedBeforeHeight, cachedAfterHeight, cachedBodyHeight, cachedAfterOffset;
+        private RenderTexture bodyTexture;
+        private float bodyTextureScale;
+        private float capturedZoom = float.NaN;
+        private Vector2 capturedBodySize;
+        private CacheLease cacheLease;
+
+        // Drawers are recreated on graph refresh. Weak ownership lets this file release
+        // their native RenderTextures after the old drawers are collected.
+        private class CacheLease
+        {
+            public WeakReference<InspectorNodeDrawer> owner;
+            public RenderTexture texture;
+        }
+
+        private static readonly List<CacheLease> cacheLeases = new List<CacheLease>();
+        private static double nextCacheCleanup;
+
+        static InspectorNodeDrawer()
+        {
+            EditorApplication.update += CleanupOrphanedTextures;
+            AssemblyReloadEvents.beforeAssemblyReload += ReleaseAllTextures;
+        }
+
+        private struct PropertyLayout
+        {
+            public string path;
+            public string name;
+            public string controlName;
+            public float offset;
+            public float height;
+            public float labelWidth;
+        }
+
+        public InspectorNodeDrawer(NodeGraphView graphView, IGraphNodeData node, int index,
+            IReadOnlyList<PortState> ports, IGraphViewVisuals visuals, NodeDrawerSettings settings = null)
+            : base(graphView, node, index, ports, visuals, settings)
+        {
+            this.graphView = graphView;
+            source = visuals as IInspectorNodePropertySource;
+            BodyHeightAction = MeasureBody;
+            FieldSizingFilter = field => IsPropertyVisible(field.Name);
+            if (source != null) PortRowAction = ResolvePortRow;
+        }
+
+        public void HideProperty(string name)
+        {
+            PropertyDrawers[name] = new PropertyRule();
+            InvalidatePropertyLayout();
+        }
+
+        public void SetPropertyDrawer(string name, Action<Rect, SerializedProperty> draw,
+            Func<SerializedProperty, float> height = null)
+        {
+            PropertyDrawers[name] = new PropertyRule { Draw = draw, Height = height };
+            InvalidatePropertyLayout();
+        }
+
+        public void InvalidatePropertyLayout()
+        {
+            layoutValid = false;
+        }
+
+        internal void InvalidateBodyCapture() => capturedZoom = float.NaN;
+
+        public bool IsPropertyVisible(string name) =>
+            !PropertyDrawers.TryGetValue(name, out PropertyRule rule) || rule.Draw != null;
+
+        private float PropertyHeight(SerializedProperty property)
+        {
+            if (PropertyDrawers.TryGetValue(property.name, out PropertyRule rule))
+                return rule.Draw == null ? 0f : rule.Height?.Invoke(property) ??
+                    EditorGUI.GetPropertyHeight(property, true);
+            return EditorGUI.GetPropertyHeight(property, true);
+        }
+
+        private float? ResolvePortRow(PortState port)
+        {
+            // Once an inactive node has a snapshot, its port geometry stays cached too.
+            if (!layoutValid && (graphView.IsSelected(nodeIndex) || !HasBodyTexture()))
+                EnsurePropertyLayout();
+            return portRows.TryGetValue((port.port.name, port.port.direction), out float row)
+                ? row : (float?)null;
+        }
+
+        private float MeasureBody(IGraphViewVisuals visuals)
+        {
+            if (source == null) return visuals?.GetNodeBodyHeight(node, nodeIndex) ?? 0f;
+            // The first layout is required to size a new texture. Later inactive draws
+            // never walk SerializedProperty until the node is selected again.
+            if (!layoutValid && (graphView.IsSelected(nodeIndex) || !HasBodyTexture()))
+                EnsurePropertyLayout();
+            return cachedBodyHeight;
+        }
+
+        // A single serialized-property walk supplies body height, drawing rows and port offsets.
+        private void EnsurePropertyLayout()
+        {
+            if (source == null) return;
+            if (layoutValid && cachedBeforeHeight == BeforePropertiesHeight &&
+                cachedAfterHeight == AfterPropertiesHeight) return;
+
+            propertyLayout.Clear();
+            portRows.Clear();
+            SerializedProperty root = source.GetNodeBodyRoot(nodeIndex);
+            SerializedProperty field = root.Copy();
+            SerializedProperty end = root.GetEndProperty();
+            bool enter = true;
+            float offset = BeforePropertiesHeight;
+            int rendered = 0;
+            while (field.NextVisible(enter) && !SerializedProperty.EqualContents(field, end))
+            {
+                enter = false;
+                FieldInfo member = node.model.GetType().GetField(field.name);
+                if (AttributePortSource.IsResult(member)) continue;
+                float height = PropertyHeight(field);
+                if (height <= 0f) continue;
+                if (rendered++ > 0) offset += 4f;
+                propertyLayout.Add(new PropertyLayout
+                {
+                    path = field.propertyPath,
+                    name = field.name,
+                    controlName = "NodeBody-" + nodeIndex + "-" + field.propertyPath,
+                    offset = offset,
+                    height = height,
+                    labelWidth = EditorStyles.label.CalcSize(new GUIContent(
+                        ObjectNames.NicifyVariableName(field.name))).x + 8f
+                });
+                PortAttribute attribute = member?.GetCustomAttribute<PortAttribute>();
+                if (attribute != null)
+                    portRows[(attribute.Name ?? member.Name, attribute.Direction)] = offset;
+                offset += height;
+            }
+            cachedAfterOffset = offset + (AfterPropertiesHeight > 0f && rendered > 0 ? 4f : 0f);
+            cachedBodyHeight = cachedAfterOffset + Mathf.Max(0f, AfterPropertiesHeight);
+            cachedBeforeHeight = BeforePropertiesHeight;
+            cachedAfterHeight = AfterPropertiesHeight;
+            layoutValid = true;
+        }
+
+        private bool HasBodyTexture() => bodyTexture != null && bodyTexture.IsCreated();
+
+        // A graph refresh rebuilds drawers after an Inspector edit. Keep the image
+        // and measured rows for the same model so focused Inspector controls do
+        // not leave unrelated nodes without a body until editing ends.
+        internal void TakeBodyCacheFrom(InspectorNodeDrawer previous)
+        {
+            if (previous == null || !previous.HasBodyTexture()) return;
+            bodyTexture = previous.bodyTexture;
+            bodyTextureScale = previous.bodyTextureScale;
+            capturedZoom = previous.capturedZoom;
+            capturedBodySize = previous.capturedBodySize;
+            cacheLease = previous.cacheLease;
+            cacheLease.owner = new WeakReference<InspectorNodeDrawer>(this);
+            propertyLayout.AddRange(previous.propertyLayout);
+            foreach (var row in previous.portRows) portRows.Add(row.Key, row.Value);
+            cachedBeforeHeight = previous.cachedBeforeHeight;
+            cachedAfterHeight = previous.cachedAfterHeight;
+            cachedBodyHeight = previous.cachedBodyHeight;
+            cachedAfterOffset = previous.cachedAfterOffset;
+            layoutValid = previous.layoutValid;
+            previous.bodyTexture = null;
+            previous.cacheLease = null;
+        }
+
+        // Pan does not change the body image. Zoom and body size do, so an
+        // inactive node only recaptures when one of those values changes.
+        private bool HasCurrentBodyTexture(Rect body) => layoutValid && HasBodyTexture() &&
+            capturedZoom == graphView.Zoom && capturedBodySize.x == body.width &&
+            capturedBodySize.y == body.height;
+
+        private void EnsureBodyTexture(Rect body)
+        {
+            // Match the RT pixel density to the current graph zoom.
+            // Cap the scale before allocating so oversized nodes remain valid RTs.
+            float requestedScale = Mathf.Max(0.01f, graphView.Zoom);
+            float maxScale = Mathf.Min(SystemInfo.maxTextureSize / Mathf.Max(1f, body.width),
+                SystemInfo.maxTextureSize / Mathf.Max(1f, body.height));
+            bodyTextureScale = Mathf.Min(requestedScale, maxScale);
+            int width = Mathf.Clamp(Mathf.CeilToInt(body.width * bodyTextureScale),
+                1, SystemInfo.maxTextureSize);
+            int height = Mathf.Clamp(Mathf.CeilToInt(body.height * bodyTextureScale),
+                1, SystemInfo.maxTextureSize);
+            if (HasBodyTexture() && bodyTexture.width == width && bodyTexture.height == height) return;
+
+            ReleaseBodyTexture();
+            bodyTexture = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
+            bodyTexture.filterMode = FilterMode.Bilinear;
+            bodyTexture.Create();
+            cacheLease = new CacheLease
+            {
+                owner = new WeakReference<InspectorNodeDrawer>(this),
+                texture = bodyTexture
+            };
+            cacheLeases.Add(cacheLease);
+        }
+
+        private void ReleaseBodyTexture()
+        {
+            if (cacheLease != null) cacheLeases.Remove(cacheLease);
+            cacheLease = null;
+            if (bodyTexture == null) return;
+            bodyTexture.Release();
+            UnityEngine.Object.DestroyImmediate(bodyTexture);
+            bodyTexture = null;
+            capturedZoom = float.NaN;
+        }
+
+        private static void CleanupOrphanedTextures()
+        {
+            if (EditorApplication.timeSinceStartup < nextCacheCleanup) return;
+            nextCacheCleanup = EditorApplication.timeSinceStartup + 1.0;
+            for (int i = cacheLeases.Count - 1; i >= 0; i--)
+            {
+                CacheLease lease = cacheLeases[i];
+                if (lease.owner.TryGetTarget(out InspectorNodeDrawer owner) &&
+                    ReferenceEquals(owner.bodyTexture, lease.texture)) continue;
+                lease.texture.Release();
+                UnityEngine.Object.DestroyImmediate(lease.texture);
+                cacheLeases.RemoveAt(i);
+            }
+        }
+
+        private static void ReleaseAllTextures()
+        {
+            foreach (CacheLease lease in cacheLeases)
+            {
+                lease.texture.Release();
+                UnityEngine.Object.DestroyImmediate(lease.texture);
+            }
+            cacheLeases.Clear();
+        }
+
+        // The graph draws each node inside a scrolled node clip and a canvas clip.
+        // Their scissor may also affect GL.Clear on a RenderTexture. Suspend exactly
+        // those two clips, draw in an RT-sized clip at (0, 0), then restore them
+        // before the graph resumes its ordinary drawing path.
+        private void CaptureBody(Rect body, bool releaseFocus)
+        {
+            bool debugDrawing = graphView.DebugRectsEnabled;
+            if (debugDrawing)
+            {
+                string name = string.IsNullOrEmpty(node.title) ? node.typeName : node.title;
+                Debug.Log($"Redrawing node {nodeIndex}: {name}");
+            }
+
+            RenderTexture previousTarget = RenderTexture.active;
+            Matrix4x4 previousMatrix = GUI.matrix;
+            Color previousColor = GUI.color;
+            float zoom = graphView.Zoom;
+            Vector2 canvasSize = graphView.CanvasSize;
+            Vector2 clipOrigin = graphView.GuiClipOrigin;
+            Vector2 scroll = graphView.Pan / zoom;
+            Rect nodeClip = new Rect(Vector2.zero, canvasSize / zoom);
+            Rect parentClip = new Rect(clipOrigin, zoom < 1f ? canvasSize / zoom : canvasSize);
+            Matrix4x4 nodeTransform = Matrix4x4.Translate(-clipOrigin * (zoom - 1f)) *
+                Matrix4x4.Scale(new Vector3(zoom, zoom, 1f));
+            Matrix4x4 clipMatrix = previousMatrix * nodeTransform.inverse;
+            int suspendedClips = 0;
+            try
+            {
+                GUI.matrix = clipMatrix;
+                GUI.EndClip(); // Node clip, including its pan/zoom scroll offset.
+                suspendedClips++;
+                GUI.EndClip(); // Canvas clip (expanded canvas when zoomed out).
+                suspendedClips++;
+
+                RenderTexture.active = bodyTexture;
+                GL.PushMatrix();
+                try
+                {
+                    GL.LoadPixelMatrix(0f, bodyTexture.width, bodyTexture.height, 0f);
+                    GUI.matrix = Matrix4x4.identity;
+                    // GUI.matrix scales this clip as well as the controls. Express
+                    // its bounds in logical units so the scaled clip spans the RT
+                    // at both zoomed-in and zoomed-out resolutions.
+                    GUI.BeginClip(new Rect(0f, 0f, bodyTexture.width / bodyTextureScale,
+                        bodyTexture.height / bodyTextureScale));
+                    try
+                    {
+                        GUI.color = Color.white;
+                        GL.Clear(true, true, debugDrawing
+                            ? new Color(1f, 0f, 1f, 0.25f) : Color.clear);
+                        // Controls keep their logical body rect; GUI.matrix maps it
+                        // into the higher resolution RT before the graph blits it.
+                        GUI.matrix = Matrix4x4.Scale(new Vector3(bodyTextureScale,
+                            bodyTextureScale, 1f));
+                        Rect localBody = new Rect(0f, 0f, body.width, body.height);
+                        if (releaseFocus) DrawBodyControlsWithoutFocus(localBody);
+                        else DrawBodyControls(localBody);
+                    }
+                    // Keep the RT bound through EndClip: IMGUI may submit its
+                    // controls when closing the clip rather than at PropertyField.
+                    finally { GUI.EndClip(); }
+                }
+                finally { GL.PopMatrix(); }
+            }
+            finally
+            {
+                GUI.color = previousColor;
+                RenderTexture.active = previousTarget;
+                GUI.matrix = clipMatrix;
+                if (suspendedClips >= 2) GUI.BeginClip(parentClip);
+                if (suspendedClips >= 1)
+                    GUI.BeginClip(nodeClip, scroll, Vector2.zero, false);
+                GUI.matrix = previousMatrix;
+            }
+        }
+
+        private void DrawCachedBody(Rect body)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            Color previousColor = GUI.color;
+            try
+            {
+                GUI.color = graphView.DebugRectsEnabled ? Color.green : Color.white;
+                GUI.DrawTexture(body, bodyTexture);
+            }
+            finally { GUI.color = previousColor; }
+        }
+
+        // The active node draws directly, including Repaint, so editing never
+        // waits for a RenderTexture blit. Its final inactive Layout/Repaint fills
+        // the cache once; other inactive nodes reuse their existing snapshots.
+        protected override void DrawBody(NodeGraphView graph, IGraphViewVisuals visuals, Rect body)
+        {
+            if (source == null) { base.DrawBody(graph, visuals, body); return; }
+            bool selected = graph.IsSelected(nodeIndex) || graph.IsTextEditingNode(nodeIndex);
+            bool releaseFocus = graph.NeedsFocusReleasePass(nodeIndex);
+            // Text editing must not invoke another node's IMGUI property controls.
+            // Even an outdated snapshot is safer than reallocating/capturing here:
+            // the focused field keeps the same control-ID sequence across events.
+            if (graph.UseCachedBodyDuringTextEdit(nodeIndex))
+            {
+                if (HasBodyTexture()) DrawCachedBody(body);
+                return;
+            }
+            if (releaseFocus)
+            {
+                EnsurePropertyLayout();
+                if (Event.current.type == EventType.Repaint &&
+                    graph.FocusReleaseLayoutComplete(nodeIndex))
+                {
+                    EnsureBodyTexture(body);
+                    CaptureBody(body, true);
+                    capturedZoom = graphView.Zoom;
+                    capturedBodySize = body.size;
+                    DrawCachedBody(body);
+                    graph.FinishFocusReleasePass(nodeIndex, EventType.Repaint);
+                }
+                else
+                {
+                    DrawBodyControlsWithoutFocus(body);
+                    graph.FinishFocusReleasePass(nodeIndex, Event.current.type);
+                }
+                return;
+            }
+            if (selected)
+            {
+                EnsurePropertyLayout();
+                DrawBodyControls(body);
+                return;
+            }
+            if (HasCurrentBodyTexture(body))
+            {
+                DrawCachedBody(body);
+                return;
+            }
+
+            EnsurePropertyLayout();
+            if (Event.current.type == EventType.Repaint)
+            {
+                EnsureBodyTexture(body);
+                CaptureBody(body, false);
+                capturedZoom = graphView.Zoom;
+                capturedBodySize = body.size;
+                DrawCachedBody(body);
+            }
+            else if (Event.current.type == EventType.Layout)
+                DrawBodyControls(body); // Match the first capture's IMGUI control IDs.
+        }
+
+        // The old node gets one final Layout/Repaint without borrowing the new
+        // text field's keyboard or hot control. Its RT then contains no stale caret.
+        private void DrawBodyControlsWithoutFocus(Rect body)
+        {
+            int keyboard = GUIUtility.keyboardControl;
+            int hot = GUIUtility.hotControl;
+            bool editing = EditorGUIUtility.editingTextField;
+            GUIUtility.keyboardControl = 0;
+            GUIUtility.hotControl = 0;
+            EditorGUIUtility.editingTextField = false;
+            try { DrawBodyControls(body); }
+            finally
+            {
+                GUIUtility.keyboardControl = keyboard;
+                GUIUtility.hotControl = hot;
+                EditorGUIUtility.editingTextField = editing;
+            }
+        }
+
+        // All serialized fields are still drawn through the host's property drawers.
+        // Active nodes call this for input; capture calls it on Repaint.
+        private void DrawBodyControls(Rect body)
+        {
+            EventType eventType = Event.current.type;
+            if (BeforePropertiesHeight > 0f)
+                BeforePropertiesAction?.Invoke(new Rect(body.x, body.y, body.width, BeforePropertiesHeight));
+            SerializedProperty root = source.GetNodeBodyRoot(nodeIndex);
+            EditorGUI.BeginChangeCheck();
+            foreach (PropertyLayout rowLayout in propertyLayout)
+            {
+                SerializedProperty field = root.serializedObject.FindProperty(rowLayout.path);
+                if (field == null)
+                {
+                    InvalidatePropertyLayout();
+                    break;
+                }
+                Rect row = new Rect(body.x, body.y + rowLayout.offset, body.width, rowLayout.height);
+                float previous = EditorGUIUtility.labelWidth;
+                EditorGUIUtility.labelWidth = rowLayout.labelWidth;
+                try
+                {
+                    GUI.SetNextControlName(rowLayout.controlName);
+                    if (PropertyDrawers.TryGetValue(rowLayout.name, out PropertyRule rule)) rule.Draw(row, field);
+                    else source.DrawNodeProperty(row, field, node, nodeIndex);
+                }
+                finally { EditorGUIUtility.labelWidth = previous; }
+            }
+            if (EditorGUI.EndChangeCheck())
+            {
+                InvalidatePropertyLayout();
+                InvalidateBodyCapture();
+                source.CommitNodeBody(nodeIndex);
+            }
+            if (AfterPropertiesHeight > 0f)
+                AfterPropertiesAction?.Invoke(new Rect(body.x, body.y + cachedAfterOffset,
+                    body.width, AfterPropertiesHeight));
+            if (eventType == EventType.MouseUp || eventType == EventType.KeyUp)
+                InvalidatePropertyLayout();
+        }
+    }
+
+    public class InspectorNodeDrawerFactory : INodeDrawerFactory
+    {
+        public NodeDrawerSettings Settings { get; set; } = new NodeDrawerSettings();
+        public Action<InspectorNodeDrawer> ConfigureDrawer { get; set; }
+
+        public virtual INodeDrawer Create(NodeGraphView owner, IGraphNodeData node, int index,
+            IReadOnlyList<PortState> ports, IGraphViewVisuals visuals)
+        {
+            var drawer = new InspectorNodeDrawer(owner, node, index, ports, visuals, Settings);
+            ConfigureDrawer?.Invoke(drawer);
+            return drawer;
+        }
+    }
+}
