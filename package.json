@@ -3,6 +3,23 @@
   "version": "0.1.0",
   "displayName": "Pi-Dev NodeGraph",
   "description": "Powerful node-graph editor framework.",
+  "samples": [
+    {
+      "displayName": "Basic Graph",
+      "description": "A starter graph demonstrating the default node and graph APIs.",
+      "path": "Samples~/Basic"
+    },
+    {
+      "displayName": "Dialogue Graph",
+      "description": "An editor-only dialogue graph with branching, variables, and events.",
+      "path": "Samples~/Dialogue"
+    },
+    {
+      "displayName": "Advanced Graph",
+      "description": "Custom node drawers, Unity object previews, and material connections.",
+      "path": "Samples~/Advanced"
+    }
+  ],
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "3.2.1"
   }

@@ -1,7 +1,0 @@
-{
-    "name": "PiDev.NodeGraph.Demos.Advanced.Editor",
-    "rootNamespace": "PiDev.NodeGraph.Demos",
-    "references": ["PiDev.NodeGraph", "PiDev.NodeGraph.Editor"],
-    "includePlatforms": ["Editor"],
-    "autoReferenced": true
-}
