@@ -2,7 +2,7 @@
   "name": "com.pidev.nodegraph",
   "version": "0.1.0",
   "displayName": "Pi-Dev NodeGraph",
-  "description": "Reusable node graph model and editor components.",
+  "description": "Powerful node-graph editor framework.",
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "3.2.1"
   }
