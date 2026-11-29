@@ -92,6 +92,8 @@ namespace PiDev.NodeGraph.Editor
 
         protected void OnGUI()
         {
+            // Debug.Log("Hc = " + GUIUtility.hotControl);
+
             Vector2 editorClipOrigin = GUIUtility.GUIToScreenPoint(Vector2.zero);
             GUI.EndClip();
             // Unity's initial EditorWindow clip begins below the dock tab. Restore
@@ -237,7 +239,7 @@ namespace PiDev.NodeGraph.Editor
             binding.Changed = () =>
             {
                 changed?.Invoke();
-                widget?.View.RefreshNode(index);
+                widget?.View.RefreshNodeAndDownstream(index);
                 Repaint();
             };
             if (graph is IGraphAppearanceStore && binding.DrawAppearance == null)

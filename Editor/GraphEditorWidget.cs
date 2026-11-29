@@ -26,6 +26,8 @@ namespace PiDev.NodeGraph.Editor
         private bool awaitingPortChoice;
         private Vector2 pickerScreenPosition;
         private GenericMenu pendingPortMenu;
+        private Vector2 popupScreenPosition;
+        private GenericMenu pendingPopupMenu;
         private bool disposed;
 
         public NodeGraphView View => view;
@@ -37,6 +39,7 @@ namespace PiDev.NodeGraph.Editor
             view = graphView ?? new NodeGraphView();
             nodeMenu = menu ?? new SearchNodeMenu();
             nodeDrawerFactory = nodeDrawers ?? new InspectorNodeDrawerFactory();
+            view.QueuePopupAtScreenPosition = QueuePopupAtScreenPosition;
             view.AddNodeRequested += position => OpenMenu(position);
             view.ConnectionDropped += (source, output, fromInput, position) =>
             {
@@ -61,6 +64,7 @@ namespace PiDev.NodeGraph.Editor
                     view.SuppressNextContextClick();
             }
             Vector2 canvasMousePosition = Event.current.mousePosition - rect.position;
+            view.MouseScreenPosition = GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
             view.CanvasOrigin = rect.position;
             view.GuiClipOrigin = clipOrigin;
             Matrix4x4 oldMatrix = GUI.matrix;
@@ -82,6 +86,12 @@ namespace PiDev.NodeGraph.Editor
                 GenericMenu menu = pendingPortMenu;
                 pendingPortMenu = null;
                 menu.DropDown(new Rect(GUIUtility.ScreenToGUIPoint(pickerScreenPosition), Vector2.zero));
+            }
+            if (pendingPopupMenu != null && eventType == EventType.Repaint)
+            {
+                GenericMenu menu = pendingPopupMenu;
+                pendingPopupMenu = null;
+                menu.DropDown(new Rect(GUIUtility.ScreenToGUIPoint(popupScreenPosition), Vector2.zero));
             }
             if (eventType == EventType.MouseDown || eventType == EventType.MouseDrag ||
                 eventType == EventType.MouseUp || eventType == EventType.ScrollWheel ||
@@ -112,6 +122,13 @@ namespace PiDev.NodeGraph.Editor
                 view.Refresh();
                 evt.Use();
             }
+        }
+
+        private void QueuePopupAtScreenPosition(GenericMenu menu, Vector2 screenPosition)
+        {
+            pendingPopupMenu = menu;
+            popupScreenPosition = screenPosition;
+            RepaintRequested?.Invoke();
         }
 
         public void Bind(INodeGraph graph, UnityEngine.Object undoTarget,
@@ -227,7 +244,7 @@ namespace PiDev.NodeGraph.Editor
             GraphConnection? oldLink = pendingReconnect;
             int index = graph?.NodeCount ?? 0;
             actions?.CreateNode(type.typeName, graphPosition);
-            view.Refresh();
+            view.Refresh(); // THIS REBUILDS EVERYTHING! This is not how we code!
             if (graph == null || index >= graph.NodeCount || sourceNode < 0)
             {
                 CancelPendingCreation();
@@ -300,7 +317,8 @@ namespace PiDev.NodeGraph.Editor
         }
 
         private static bool Compatible(string output, string input) =>
-            string.IsNullOrEmpty(output) || string.IsNullOrEmpty(input) || output == input;
+            string.IsNullOrEmpty(output) || string.IsNullOrEmpty(input) || output == input ||
+            output == "float" && input == nameof(Vector3);
 
         public void Dispose()
         {
@@ -313,6 +331,8 @@ namespace PiDev.NodeGraph.Editor
             pendingReconnect = null;
             awaitingPortChoice = false;
             pendingPortMenu = null;
+            pendingPopupMenu = null;
+            view.QueuePopupAtScreenPosition = null;
             view.Detach();
             graph = null;
             actions = null;

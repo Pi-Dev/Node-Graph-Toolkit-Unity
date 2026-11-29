@@ -112,6 +112,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public float Zoom { get; set; } = 1f;
         public Vector2 CanvasOrigin { get; set; }
         public Vector2 GuiClipOrigin { get; set; }
+        public Vector2 MouseScreenPosition { get; set; }
         public Vector2 CanvasSize => canvasSize;
         public Color GridColor { get; set; }
         public Color GridMajorColor { get; set; }
@@ -132,6 +133,7 @@ namespace PiDev.NodeGraph.Editor.Views
             return visuals?.GetConnectionColor(connection, !resolved) ??
                 (resolved ? EditorStyles.label.normal.textColor : Color.red);
         }
+        public Action<GenericMenu, Vector2> QueuePopupAtScreenPosition { get; set; }
         private Matrix4x4 canvasGuiMatrix;
         public bool DebugRectsEnabled { get; set; }
         public IReadOnlyCollection<int> SelectedNodes => selectedNodes;
@@ -208,6 +210,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public void Refresh()
         {
             RebuildNodeViews();
+            InvalidateNodeBodyCaptures();
         }
 
         public void RefreshNode(int index)
@@ -218,6 +221,31 @@ namespace PiDev.NodeGraph.Editor.Views
             nodeDrawers.TryGetValue(index, out INodeDrawer previous);
             nodeDrawers[index] = CreateNodeDrawer(index, node, previous);
             if (!nodeOrder.Contains(index)) nodeOrder.Add(index);
+        }
+
+        public void RefreshNodeAndDownstream(int index)
+        {
+            if (graph == null || index < 0 || index >= graph.NodeCount) return;
+            var pending = new Queue<int>();
+            var visited = new HashSet<int>();
+            pending.Enqueue(index);
+            while (pending.Count > 0)
+            {
+                int current = pending.Dequeue();
+                if (!visited.Add(current)) continue;
+                RefreshNode(current);
+                IList<GraphConnection> connections = graph.Connections;
+                if (connections == null) continue;
+                foreach (GraphConnection connection in connections)
+                    if (connection.sourceNode == current && !visited.Contains(connection.targetNode))
+                        pending.Enqueue(connection.targetNode);
+            }
+        }
+
+        public void InvalidateNodeBodyCaptures()
+        {
+            foreach (INodeDrawer drawer in nodeDrawers.Values)
+                if (drawer is InspectorNodeDrawer inspector) inspector.InvalidateBodyCapture();
         }
 
         public void Detach()
@@ -852,7 +880,8 @@ namespace PiDev.NodeGraph.Editor.Views
         }
 
         private static bool CompatiblePortTypes(string output, string input) =>
-            string.IsNullOrEmpty(output) || string.IsNullOrEmpty(input) || output == input;
+            string.IsNullOrEmpty(output) || string.IsNullOrEmpty(input) || output == input ||
+            output == "float" && input == nameof(Vector3);
 
         private void HandleCanvasEvents(Rect rect)
         {

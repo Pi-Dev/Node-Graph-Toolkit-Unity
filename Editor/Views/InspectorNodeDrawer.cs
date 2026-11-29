@@ -20,6 +20,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public Dictionary<string, PropertyRule> PropertyDrawers { get; } = new Dictionary<string, PropertyRule>();
         public Action<Rect> BeforePropertiesAction { get; set; }
         public Action<Rect> AfterPropertiesAction { get; set; }
+        public Action NodeBodyChanged { get; set; }
         public float BeforePropertiesHeight { get; set; }
         public float AfterPropertiesHeight { get; set; }
         private readonly NodeGraphView graphView;
@@ -91,7 +92,7 @@ namespace PiDev.NodeGraph.Editor.Views
             layoutValid = false;
         }
 
-        internal void InvalidateBodyCapture() => capturedZoom = float.NaN;
+        public void InvalidateBodyCapture() => capturedZoom = float.NaN;
 
         public bool IsPropertyVisible(string name) =>
             !PropertyDrawers.TryGetValue(name, out PropertyRule rule) || rule.Draw != null;
@@ -276,6 +277,7 @@ namespace PiDev.NodeGraph.Editor.Views
 
             RenderTexture previousTarget = RenderTexture.active;
             Matrix4x4 previousMatrix = GUI.matrix;
+            bool previousEnabled = GUI.enabled;
             Color previousColor = GUI.color;
             float zoom = graphView.Zoom;
             Vector2 canvasSize = graphView.CanvasSize;
@@ -308,6 +310,7 @@ namespace PiDev.NodeGraph.Editor.Views
                         bodyTexture.height / bodyTextureScale));
                     try
                     {
+                        GUI.enabled = true;
                         GUI.color = Color.white;
                         GL.Clear(true, true, debugDrawing
                             ? new Color(1f, 0f, 1f, 0.25f) : Color.clear);
@@ -327,6 +330,7 @@ namespace PiDev.NodeGraph.Editor.Views
             }
             finally
             {
+                GUI.enabled = previousEnabled;
                 GUI.color = previousColor;
                 RenderTexture.active = previousTarget;
                 GUI.matrix = clipMatrix;
@@ -337,16 +341,44 @@ namespace PiDev.NodeGraph.Editor.Views
             }
         }
 
+        volatile bool debugCachedTexture = false;
         private void DrawCachedBody(Rect body)
         {
             if (Event.current.type != EventType.Repaint) return;
+            bool previousEnabled = GUI.enabled;
             Color previousColor = GUI.color;
             try
             {
+                GUI.enabled = true;
                 GUI.color = graphView.DebugRectsEnabled ? Color.green : Color.white;
                 GUI.DrawTexture(body, bodyTexture);
+                
+                if (debugCachedTexture)
+                {
+                    RenderTexture previousTarget = RenderTexture.active;
+                    var pixels = new Texture2D(
+                        bodyTexture.width, bodyTexture.height, TextureFormat.RGBA32, false);
+
+                    try
+                    {
+                        RenderTexture.active = bodyTexture;
+                        pixels.ReadPixels(new Rect(0, 0, bodyTexture.width, bodyTexture.height), 0, 0, false);
+                        pixels.Apply(false, false);
+                        var data = pixels.EncodeToPNG();
+                        System.IO.File.WriteAllBytes("C:\\DEVELOPMENT\\QSGAME\\cachedTexture.png", data);
+                    }
+                    finally
+                    {
+                        RenderTexture.active = previousTarget;
+                        UnityEngine.Object.DestroyImmediate(pixels);
+                    }
+                }
             }
-            finally { GUI.color = previousColor; }
+            finally
+            {
+                GUI.enabled = previousEnabled;
+                GUI.color = previousColor;
+            }
         }
 
         // The active node draws directly, including Repaint, so editing never
@@ -453,6 +485,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 {
                     GUI.SetNextControlName(rowLayout.controlName);
                     if (PropertyDrawers.TryGetValue(rowLayout.name, out PropertyRule rule)) rule.Draw(row, field);
+                    else if (field.propertyType == SerializedPropertyType.Enum) DrawEnumPopup(row, field);
                     else source.DrawNodeProperty(row, field, node, nodeIndex);
                 }
                 finally { EditorGUIUtility.labelWidth = previous; }
@@ -462,12 +495,61 @@ namespace PiDev.NodeGraph.Editor.Views
                 InvalidatePropertyLayout();
                 InvalidateBodyCapture();
                 source.CommitNodeBody(nodeIndex);
+                NodeBodyChanged?.Invoke();
             }
             if (AfterPropertiesHeight > 0f)
                 AfterPropertiesAction?.Invoke(new Rect(body.x, body.y + cachedAfterOffset,
                     body.width, AfterPropertiesHeight));
             if (eventType == EventType.MouseUp || eventType == EventType.KeyUp)
                 InvalidatePropertyLayout();
+        }
+
+        private void DrawEnumPopup(Rect rect, SerializedProperty property)
+        {
+            int selected = property.enumValueIndex;
+            string[] names = property.enumNames;
+            string[] displayNames = property.enumDisplayNames;
+            if (names == null || names.Length == 0)
+            {
+                EditorGUI.PropertyField(rect, property, true);
+                return;
+            }
+
+            string label = selected >= 0 && selected < displayNames.Length
+                ? displayNames[selected] : names[0];
+            Rect valueRect = EditorGUI.PrefixLabel(rect, new GUIContent(GetPropertyLabel(property)));
+            if (!EditorGUI.DropdownButton(valueRect, new GUIContent(label), FocusType.Keyboard, EditorStyles.popup)) return;
+            Vector2 mouseScreenPosition = graphView.MouseScreenPosition;
+
+            SerializedObject serializedObject = property.serializedObject;
+            string propertyPath = property.propertyPath;
+            var menu = new GenericMenu();
+            for (int i = 0; i < names.Length; i++)
+            {
+                int value = i;
+                string item = i < displayNames.Length ? displayNames[i] : names[i];
+                menu.AddItem(new GUIContent(item), selected == i, () =>
+                {
+                    serializedObject.Update();
+                    SerializedProperty target = serializedObject.FindProperty(propertyPath);
+                    if (target == null) return;
+                    target.enumValueIndex = value;
+                    serializedObject.ApplyModifiedProperties();
+                    source.CommitNodeBody(nodeIndex);
+                    NodeBodyChanged?.Invoke();
+                    graphView.RefreshNodeAndDownstream(nodeIndex);
+                    EditorWindow focused = EditorWindow.focusedWindow;
+                    if (focused != null) focused.Repaint();
+                });
+            }
+            graphView.QueuePopupAtScreenPosition?.Invoke(menu, mouseScreenPosition);
+        }
+
+        private string GetPropertyLabel(SerializedProperty property)
+        {
+            FieldInfo member = node.model.GetType().GetField(property.name);
+            PortAttribute port = member?.GetCustomAttribute<PortAttribute>();
+            return port?.Label ?? port?.Name ?? ObjectNames.NicifyVariableName(property.name);
         }
     }
 

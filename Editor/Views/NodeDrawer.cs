@@ -296,6 +296,7 @@ namespace PiDev.NodeGraph.Editor.Views
             Event evt = Event.current;
             bool startEditing = evt.type == EventType.MouseDown && evt.button == 0 &&
                 evt.clickCount == 2 && owner.IsPointerOverGraphRect(rect);
+            var labelRect = rect; labelRect.xMin -= 4; labelRect.yMin -= 4;
             if (startEditing)
             {
                 titleEditing = true;
@@ -304,7 +305,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 GUI.FocusControl(null);
                 EditorGUIUtility.editingTextField = false;
                 evt.Use(); // Let the next Layout register the title's text control.
-                GUI.Label(rect, string.IsNullOrEmpty(node.title) ? node.typeName : node.title, style);
+                GUI.Label(labelRect, string.IsNullOrEmpty(node.title) ? node.typeName : node.title, style);
                 return;
             }
             if (titleEditing && !titleFocusPending && !focused && evt.type == EventType.Repaint)
@@ -314,14 +315,14 @@ namespace PiDev.NodeGraph.Editor.Views
             if (!titleEditing)
             {
                 titleDraft = null;
-                GUI.Label(rect, title, style);
+                GUI.Label(labelRect, title, style);
                 return;
             }
             if (titleFocusPending && evt.type == EventType.Layout)
                 titleLayoutReady = true;
             if (titleFocusPending && !titleLayoutReady)
             {
-                GUI.Label(rect, title, style);
+                GUI.Label(labelRect, title, style);
                 return;
             }
             GUI.SetNextControlName(controlName);

@@ -49,12 +49,23 @@ namespace PiDev.NodeGraph
                 foreach (Type type in candidates)
                 {
                     var metadata = type.GetCustomAttribute<GraphNodeAttribute>(true);
-                    if (!metadata.Discover || (metadata.Scope ?? "") != (options.Scope ?? "")) continue;
+                    if (!metadata.Discover || (GetScope(type, metadata) ?? "") != (options.Scope ?? "")) continue;
                     if (!string.IsNullOrEmpty(options.NamespacePrefix) &&
                         !(type.Namespace ?? "").StartsWith(options.NamespacePrefix, StringComparison.Ordinal)) continue;
                     Register(type);
                 }
             }
+        }
+
+        private static string GetScope(Type nodeType, GraphNodeAttribute metadata)
+        {
+            if (!string.IsNullOrEmpty(metadata.Scope)) return metadata.Scope;
+            for (Type parent = nodeType.DeclaringType; parent != null; parent = parent.DeclaringType)
+            {
+                GraphScopeAttribute scope = parent.GetCustomAttribute<GraphScopeAttribute>(true);
+                if (scope != null) return scope.Scope;
+            }
+            return null;
         }
 
         /// <summary>Add a node explicitly, optionally supplying its DI factory.</summary>

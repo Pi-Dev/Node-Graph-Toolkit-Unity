@@ -20,7 +20,7 @@ Define nodes as serializable C# classes, describe their ports with attributes, a
 
 - You can build your nodes by either using small annotated classes, subclass or implement interfaces. For the node definitions we prefer annotations, and for custom node drawers, we prefer interface implementations.
 - **Small node models:** `[GraphNode]`, `[Input]`, `[Output]`, `[Result]`, `[Evaluate]`, and `[NodePorts]`; `IGraphNode` is available for explicit node implementations.
-- **Scoped discovery.** A graph's `[GraphScope]` selects its annotated node types; `ConfigureCatalog` can register additional types or factories.
+- **Scoped discovery.** A graph's `[GraphScope]` selects its annotated node types. A `[GraphNode]` can set `Scope` directly or inherit it from an enclosing `[GraphScope]` class; `ConfigureCatalog` can register additional types or factories.
 - **Ready-to-use storage.** `SerializableGraphAsset` owns nodes, connections, positions, titles, sizes, and appearance overrides. Implement `INodeGraph` directly when another storage model fits better.
 - **An editable canvas.** Pan, zoom, add nodes from a search menu, connect and reconnect ports, select nodes and links, and inspect them in Unity's Inspector. Customize it via `NodeGraphView` for the graph canvas, `GraphEditorWidget` for editor interactions, and `GraphWindowBase` / `SerializableGraphWindow` for window hosting.
 - **Custom drawing.** `BaseNodeDrawer` starts with geometry and ports; `NodeDrawer` adds a configurable frame, controls, sockets, and overlay; `InspectorNodeDrawer` draws serialized properties (with efficient RenderTexture based cache). Connection drawing is configurable separately.
