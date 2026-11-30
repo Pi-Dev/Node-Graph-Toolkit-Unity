@@ -192,7 +192,7 @@ namespace PiDev.NodeGraph.Editor.Views
         }
 
         public void Bind(INodeGraph graph, IGraphViewActions actions, IGraphViewVisuals visuals,
-            INodeDrawerFactory nodeDrawerFactory)
+            INodeDrawerFactory nodeDrawerFactory, bool frameAll = true)
         {
             ConnectionDrawer?.ClearAppearanceCache();
             this.graph = graph;
@@ -204,7 +204,7 @@ namespace PiDev.NodeGraph.Editor.Views
             focusReleaseLayoutSeen.Clear();
             selectedNodes.RemoveWhere(index => graph == null || index < 0 || index >= graph.NodeCount);
             RebuildNodeViews();
-            needsFraming = true;
+            needsFraming = frameAll;
         }
 
         public void Refresh()
@@ -369,7 +369,11 @@ namespace PiDev.NodeGraph.Editor.Views
                             if (nodeDrawer is INodeFrameDrawer frame) frame.DrawFrame(this, original);
                             Event evt = Event.current;
                             EventType originalType = evt.type;
-                            bool obscured = evt.isMouse && FindNodeAt((CanvasMousePosition - Pan) / Zoom) != i;
+                            bool nodeControlOwnsDrag = GUIUtility.hotControl != 0 &&
+                                GUIUtility.hotControl != dragControl &&
+                                (evt.type == EventType.MouseDrag || evt.type == EventType.MouseUp);
+                            bool obscured = evt.isMouse && !nodeControlOwnsDrag &&
+                                FindNodeAt((CanvasMousePosition - Pan) / Zoom) != i;
                             if (obscured) evt.type = EventType.Ignore;
                             GUI.matrix = oldMatrix;
                             bool expandedParent = Zoom < 1f;

@@ -134,15 +134,18 @@ namespace PiDev.NodeGraph.Editor.Views
             propertyLayout.Clear();
             portRows.Clear();
             SerializedProperty root = source.GetNodeBodyRoot(nodeIndex);
+            if (root == null) return;
             SerializedProperty field = root.Copy();
             SerializedProperty end = root.GetEndProperty();
             bool enter = true;
             float offset = BeforePropertiesHeight;
             int rendered = 0;
-            while (field.NextVisible(enter) && !SerializedProperty.EqualContents(field, end))
+            while (field.Next(enter))
             {
+                if (SerializedProperty.EqualContents(field, end) || field.depth <= root.depth) break;
                 enter = false;
                 FieldInfo member = node.model.GetType().GetField(field.name);
+                if (member != null && member.IsDefined(typeof(HideInInspector), true)) continue;
                 if (AttributePortSource.IsResult(member)) continue;
                 float height = PropertyHeight(field);
                 if (height <= 0f) continue;
@@ -469,6 +472,7 @@ namespace PiDev.NodeGraph.Editor.Views
             if (BeforePropertiesHeight > 0f)
                 BeforePropertiesAction?.Invoke(new Rect(body.x, body.y, body.width, BeforePropertiesHeight));
             SerializedProperty root = source.GetNodeBodyRoot(nodeIndex);
+            if (root == null) return;
             EditorGUI.BeginChangeCheck();
             foreach (PropertyLayout rowLayout in propertyLayout)
             {

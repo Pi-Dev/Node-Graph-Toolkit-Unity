@@ -7,6 +7,22 @@ using UnityEngine;
 
 namespace PiDev.NodeGraph.Editor
 {
+    public abstract class SerializableGraphAssetInspector : UnityEditor.Editor
+    {
+        public override void OnInspectorGUI()
+        {
+            DrawBeforeDefaultInspector();
+            DrawDefaultInspector();
+            DrawAfterDefaultInspector();
+            if (GUILayout.Button(EditGraphButtonText)) OpenGraph();
+        }
+
+        protected virtual string EditGraphButtonText => "Edit Graph";
+        protected virtual void DrawBeforeDefaultInspector() { }
+        protected virtual void DrawAfterDefaultInspector() { }
+        protected abstract void OpenGraph();
+    }
+
     /// <summary>Default Inspector nodes and selection Inspector for SerializableGraphAsset hosts.</summary>
     public abstract class SerializableGraphWindow : GraphWindowBase
     {
@@ -50,6 +66,12 @@ namespace PiDev.NodeGraph.Editor
         {
             FieldInfo member = model.GetType().GetField(property.name);
             return AttributePortSource.IsResult(member);
+        }
+
+        private static bool IsHiddenField(object model, SerializedProperty property)
+        {
+            FieldInfo member = model.GetType().GetField(property.name);
+            return member != null && member.IsDefined(typeof(HideInInspector), true);
         }
 
         // Node bodies show authored fields. Computed outputs are represented by sockets.
@@ -170,9 +192,20 @@ namespace PiDev.NodeGraph.Editor
 
             public SerializedProperty GetNodeBodyRoot(int index)
             {
+                if (asset == null || index < 0 || index >= asset.NodeCount) return null;
                 serializedGraph.UpdateIfRequiredOrScript();
-                return serializedGraph.FindProperty("nodes").GetArrayElementAtIndex(index)
-                    .FindPropertyRelative("model");
+                string path = "nodes.Array.data[" + index + "].model";
+                SerializedProperty property = serializedGraph.FindProperty(path);
+                if (property != null) return property;
+
+                SerializedProperty iterator = serializedGraph.GetIterator();
+                bool enterChildren = true;
+                while (iterator.Next(enterChildren))
+                {
+                    enterChildren = false;
+                    if (iterator.propertyPath == path) return iterator.Copy();
+                }
+                return null;
             }
 
             public void DrawNodeProperty(Rect row, SerializedProperty property, IGraphNodeData node, int index) =>
@@ -190,57 +223,60 @@ namespace PiDev.NodeGraph.Editor
 
             public float GetNodeBodyHeight(IGraphNodeData node, int index)
             {
-                serializedGraph.UpdateIfRequiredOrScript();
-                SerializedProperty element = serializedGraph.FindProperty("nodes").GetArrayElementAtIndex(index).FindPropertyRelative("model");
+                SerializedProperty element = GetNodeBodyRoot(index);
+                if (element == null) return 18f;
                 SerializedProperty field = element.Copy();
                 SerializedProperty end = element.GetEndProperty();
                 bool enter = true;
                 float height = 0f;
-                while (field.NextVisible(enter) && !SerializedProperty.EqualContents(field, end))
+                while (field.Next(enter))
                 {
+                    if (SerializedProperty.EqualContents(field, end) || field.depth <= element.depth) break;
                     enter = false;
-                    if (!IsCalculatedField(node.model, field)) height += EditorGUI.GetPropertyHeight(field, false) + 4f;
+                    if (!IsCalculatedField(node.model, field) && !IsHiddenField(node.model, field))
+                        height += EditorGUI.GetPropertyHeight(field, true) + 4f;
                 }
                 return Mathf.Max(18f, height - 4f);
             }
 
             public bool TryGetPortRow(IGraphNodeData node, int index, Port port, out float offsetY)
             {
-                serializedGraph.UpdateIfRequiredOrScript();
-                SerializedProperty element = serializedGraph.FindProperty("nodes").GetArrayElementAtIndex(index).FindPropertyRelative("model");
+                SerializedProperty element = GetNodeBodyRoot(index);
+                if (element == null) { offsetY = 0f; return false; }
                 SerializedProperty field = element.Copy();
                 SerializedProperty end = element.GetEndProperty();
                 bool enter = true;
                 offsetY = 0f;
-                while (field.NextVisible(enter) && !SerializedProperty.EqualContents(field, end))
+                while (field.Next(enter))
                 {
+                    if (SerializedProperty.EqualContents(field, end) || field.depth <= element.depth) break;
                     enter = false;
-                    if (IsCalculatedField(node.model, field)) continue;
+                    if (IsCalculatedField(node.model, field) || IsHiddenField(node.model, field)) continue;
                     FieldInfo member = node.model.GetType().GetField(field.name);
                     PortAttribute attribute = member?.GetCustomAttribute<PortAttribute>();
                     if (attribute != null && attribute.Direction == port.direction &&
                         (attribute.Name ?? member.Name) == port.name) return true;
-                    offsetY += EditorGUI.GetPropertyHeight(field, false) + 4f;
+                    offsetY += EditorGUI.GetPropertyHeight(field, true) + 4f;
                 }
                 return false;
             }
 
             public void DrawNodeBody(IGraphNodeData node, int index, Rect bodyRect)
             {
-                serializedGraph.UpdateIfRequiredOrScript();
-                SerializedProperty nodes = serializedGraph.FindProperty("nodes");
-                SerializedProperty element = nodes.GetArrayElementAtIndex(index).FindPropertyRelative("model");
+                SerializedProperty element = GetNodeBodyRoot(index);
+                if (element == null) return;
                 SerializedProperty field = element.Copy();
                 SerializedProperty end = element.GetEndProperty();
                 bool enter = true;
                 float y = bodyRect.y;
                 EditorGUI.BeginChangeCheck();
-                while (field.NextVisible(enter) && !SerializedProperty.EqualContents(field, end))
+                while (field.Next(enter))
                 {
+                    if (SerializedProperty.EqualContents(field, end) || field.depth <= element.depth) break;
                     enter = false;
-                    if (IsCalculatedField(node.model, field)) continue;
+                    if (IsCalculatedField(node.model, field) || IsHiddenField(node.model, field)) continue;
                     float width = bodyRect.width;
-                    Rect row = new Rect(bodyRect.x, y, width, EditorGUI.GetPropertyHeight(field, false));
+                    Rect row = new Rect(bodyRect.x, y, width, EditorGUI.GetPropertyHeight(field, true));
                     float oldWidth = EditorGUIUtility.labelWidth;
                     EditorGUIUtility.labelWidth = EditorStyles.label.CalcSize(new GUIContent(
                         ObjectNames.NicifyVariableName(field.name))).x + 8f;

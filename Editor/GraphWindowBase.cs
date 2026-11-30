@@ -11,9 +11,18 @@ namespace PiDev.NodeGraph.Editor
     /// <summary>An IMGUI editor window host with serialized per-window state.</summary>
     public abstract class GraphWindowBase : EditorWindow, IHasCustomMenu
     {
+        private const string DomainReloadSessionKey = "PiDev.NodeGraph.DomainReload";
+
+        static GraphWindowBase()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload += MarkDomainReload;
+        }
+
         [SerializeField] private UnityEngine.Object graphAsset;
         [SerializeField] private string lastGraphAssetGuid;
         [SerializeField] private bool debugRectsEnabled;
+        [SerializeField] private Vector2 savedGraphPan;
+        [SerializeField] private float savedGraphZoom = 1f;
         private ScriptableObject defaultGraph;
         private GraphEditorWidget widget;
         private IGraphViewVisuals visuals;
@@ -51,6 +60,9 @@ namespace PiDev.NodeGraph.Editor
             Undo.undoRedoPerformed += RefreshGraph;
             EditorApplication.projectChanged += CheckGraphLifetime;
             minSize = new Vector2(540, 380);
+            bool domainReloaded = SessionState.GetBool(DomainReloadSessionKey, false);
+            if (domainReloaded)
+                EditorApplication.delayCall += ClearDomainReloadMarker;
             if (graphAsset == null && !string.IsNullOrEmpty(lastGraphAssetGuid))
             {
                 string path = AssetDatabase.GUIDToAssetPath(lastGraphAssetGuid);
@@ -62,7 +74,7 @@ namespace PiDev.NodeGraph.Editor
                 string path = AssetDatabase.GetAssetPath(graphAsset);
                 if (!string.IsNullOrEmpty(path)) lastGraphAssetGuid = AssetDatabase.AssetPathToGUID(path);
             }
-            RebuildWindow();
+            RebuildWindow(domainReloaded);
         }
 
         protected void OnDisable()
@@ -133,6 +145,11 @@ namespace PiDev.NodeGraph.Editor
                 try
                 {
                     widget?.Draw(new Rect(0f, 0f, graphRect.width, graphRect.height), graphClipRect.position);
+                    if (widget != null)
+                    {
+                        savedGraphPan = widget.View.Pan;
+                        savedGraphZoom = widget.View.Zoom;
+                    }
                     UpdateConnectionInspector(graph);
                 }
                 finally
@@ -146,7 +163,7 @@ namespace PiDev.NodeGraph.Editor
             }
         }
 
-        private void RebuildWindow()
+        private void RebuildWindow(bool preserveGraphView = false)
         {
             DetachGraph();
             titleContent = new GUIContent(WindowTitle);
@@ -165,9 +182,18 @@ namespace PiDev.NodeGraph.Editor
             widget.RepaintRequested = Repaint;
             visuals = CreateVisuals(graph, widget.View);
             widget.Bind(graph, graphAsset != null ? graphAsset : defaultGraph,
-                graph as IGraphViewActions, graph as INodeCatalog, visuals);
+                graph as IGraphViewActions, graph as INodeCatalog, visuals, !preserveGraphView);
+            if (preserveGraphView)
+            {
+                widget.View.Pan = savedGraphPan;
+                widget.View.Zoom = savedGraphZoom;
+            }
             widget.View.SelectionChanged += index => InspectNode(graph, index);
         }
+
+        private static void MarkDomainReload() => SessionState.SetBool(DomainReloadSessionKey, true);
+
+        private static void ClearDomainReloadMarker() => SessionState.SetBool(DomainReloadSessionKey, false);
 
         private void RefreshGraph()
         {

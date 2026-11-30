@@ -55,8 +55,8 @@ namespace PiDev.NodeGraph
         /// <summary>Supply available node definitions to graph hosts.</summary>
         public void GetNodeTypes(List<GraphNodeType> types) => Catalog.GetNodeTypes(types);
 
-        [SerializeField] private List<NodeEntry> nodes = new();
-        [SerializeField] private List<GraphConnection> connections = new();
+        [SerializeField, HideInInspector] private List<NodeEntry> nodes = new();
+        [SerializeField, HideInInspector] private List<GraphConnection> connections = new();
         public override int NodeCount => nodes.Count;
         public override IList<GraphConnection> Connections => connections;
 

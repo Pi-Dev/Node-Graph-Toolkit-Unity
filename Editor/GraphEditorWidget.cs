@@ -132,7 +132,8 @@ namespace PiDev.NodeGraph.Editor
         }
 
         public void Bind(INodeGraph graph, UnityEngine.Object undoTarget,
-            IGraphViewActions graphActions, INodeCatalog catalog, IGraphViewVisuals visuals = null)
+            IGraphViewActions graphActions, INodeCatalog catalog, IGraphViewVisuals visuals = null,
+            bool frameAll = true)
         {
             this.graph = graph;
             currentVisuals = visuals;
@@ -148,7 +149,7 @@ namespace PiDev.NodeGraph.Editor
             catalog?.GetNodeTypes(available);
             available.Sort((a, b) => string.Compare(a.category + "/" + a.label,
                 b.category + "/" + b.label, StringComparison.OrdinalIgnoreCase));
-            view.Bind(graph, actions, visuals, nodeDrawerFactory);
+            view.Bind(graph, actions, visuals, nodeDrawerFactory, frameAll);
             RepaintRequested?.Invoke();
         }
 
