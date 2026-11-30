@@ -149,15 +149,15 @@ namespace PiDev.NodeGraph.Demos
 
             var ports = new List<Port>();
             GraphPortResolver.GetCurrentPorts(GetNode(connection.sourceNode).model, ports);
-            Port? output = null;
+            Port output = null;
             foreach (Port port in ports)
                 if (port.direction == PortDirection.Output && port.name == connection.outputName)
                 { output = port; break; }
             ports.Clear();
             GraphPortResolver.GetCurrentPorts(GetNode(connection.targetNode).model, ports);
             foreach (Port port in ports)
-                if (output.HasValue && port.direction == PortDirection.Input &&
-                    port.name == connection.inputName && output.Value.typeName == port.typeName)
+                if (output != null && port.direction == PortDirection.Input &&
+                    port.name == connection.inputName && output.typeName == port.typeName)
                 {
                     base.Connect(connection);
                     return;

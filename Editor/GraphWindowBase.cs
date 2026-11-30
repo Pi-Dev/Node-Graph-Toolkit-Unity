@@ -28,7 +28,7 @@ namespace PiDev.NodeGraph.Editor
         private IGraphViewVisuals visuals;
         private NodeInspectorSelection inspectorSelection;
         private ConnectionInspectorSelection connectionInspectorSelection;
-        private GraphConnection? inspectedConnection;
+        private GraphConnection inspectedConnection;
         private UnityEngine.Object boundOwner;
 
         protected abstract Type GraphAssetType { get; }
@@ -144,12 +144,11 @@ namespace PiDev.NodeGraph.Editor
                 GUI.BeginClip(graphClipRect);
                 try
                 {
-                    widget?.Draw(new Rect(0f, 0f, graphRect.width, graphRect.height), graphClipRect.position);
-                    if (widget != null)
-                    {
-                        savedGraphPan = widget.View.Pan;
-                        savedGraphZoom = widget.View.Zoom;
-                    }
+                    if (widget == null)
+                        throw new InvalidOperationException("GraphWindowBase has a live graph but no bound GraphEditorWidget.");
+                    widget.Draw(new Rect(0f, 0f, graphRect.width, graphRect.height), graphClipRect.position);
+                    savedGraphPan = widget.View.Pan;
+                    savedGraphZoom = widget.View.Zoom;
                     UpdateConnectionInspector(graph);
                 }
                 finally
@@ -309,11 +308,11 @@ namespace PiDev.NodeGraph.Editor
 
         private void UpdateConnectionInspector(INodeGraph graph)
         {
-            GraphConnection? selected = widget?.View.SelectedConnection;
-            if (selected.HasValue && !graph.Connections.Contains(selected.Value)) selected = null;
-            if (selected.Equals(inspectedConnection)) return;
+            GraphConnection selected = widget?.View.SelectedConnection;
+            if (selected != null && !graph.Connections.Contains(selected)) selected = null;
+            if (selected == null ? inspectedConnection == null : selected.Equals(inspectedConnection)) return;
             inspectedConnection = selected;
-            if (!selected.HasValue)
+            if (selected == null)
             {
                 if (Selection.activeObject == connectionInspectorSelection)
                 {
@@ -333,15 +332,15 @@ namespace PiDev.NodeGraph.Editor
                 connectionInspectorSelection = CreateInstance<ConnectionInspectorSelection>();
                 connectionInspectorSelection.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSave;
             }
-            GraphConnection link = selected.Value;
+            GraphConnection link = selected;
             var appearance = graph as IGraphAppearanceStore;
             connectionInspectorSelection.Binding = new ConnectionInspectorBinding
             {
                 Owner = boundOwner,
                 Connection = () =>
                 {
-                    GraphConnection? current = widget?.View.SelectedConnection;
-                    return current.HasValue && graph.Connections.Contains(current.Value) ? current : null;
+                    GraphConnection current = widget?.View.SelectedConnection;
+                    return current != null && graph.Connections.Contains(current) ? current : null;
                 },
                 GetAppearance = appearance == null ? null : () => appearance.GetConnectionAppearance(link),
                 SetAppearance = appearance == null ? null : json => appearance.SetConnectionAppearance(link, json),

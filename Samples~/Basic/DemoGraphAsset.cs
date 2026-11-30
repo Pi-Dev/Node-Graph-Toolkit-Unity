@@ -77,12 +77,13 @@ namespace PiDev.NodeGraph.Demos
                 if (!(node.model is FormulaNode) || node.savedPorts == null) continue;
                 foreach (Port saved in node.savedPorts)
                 {
+                    if (saved == null) continue;
                     if (saved.direction != PortDirection.Output || !saved.isResult ||
                         saved.name == FormulaNode.ResultPortName) continue;
                     for (int linkIndex = 0; linkIndex < Connections.Count; linkIndex++)
                     {
                         GraphConnection link = Connections[linkIndex];
-                        if (link.sourceNode != nodeIndex || link.outputName != saved.name) continue;
+                        if (link == null || link.sourceNode != nodeIndex || link.outputName != saved.name) continue;
                         link.outputName = FormulaNode.ResultPortName;
                         Connections[linkIndex] = link;
                     }

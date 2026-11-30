@@ -92,7 +92,7 @@ namespace MyGame.Graphs
 }
 ```
 
-Port names default to their member names. `[Input("A")]` or `[Output("Result")]` gives a port a stable explicit name; `Label` can change what is shown without changing that identity. Unconnected inputs remain editable. `[Result]` marks a computed output rather than an authored value. Evaluation is requested through `TryGetOutputValue`; it is not an automatic per-frame runtime loop.
+Port names default to their member names. `[Input("A")]` or `[Output("Result")]` gives a port a stable explicit name; `Label` can change what is shown without changing that identity. Set `DefaultConnection = true` on a port attribute to make it the automatic target when a newly created node has multiple compatible ports. Unconnected inputs remain editable. `[Result]` marks a computed output rather than an authored value. Evaluation is requested through `TryGetOutputValue`; it is not an automatic per-frame runtime loop.
 
 To display an asset in its own window, put a host like this in an Editor assembly that references `PiDev.NodeGraph` and `PiDev.NodeGraph.Editor`:
 
@@ -119,6 +119,8 @@ Open **Window > Math Graph**, then create an asset with **New** or assign an exi
 ### Dynamic ports and behavior
 
 Use `[NodePorts]` on a method taking `List<Port>` when ports depend on model data. `INodePortSource` supplies the same capability through an interface. Use `[Evaluate]` or `INodeEvaluation` for computed behavior, and `[NodeTitle]` for a title derived from the model. A graph can explicitly register node types in `ConfigureCatalog`, including types whose construction needs a factory.
+
+Implement `INodeCustomPropertySource` to expose typed values that are not declared model fields. `InspectorNodeDrawer` draws supported types automatically, measures their rows, and aligns a property with a socket when its `NodeCustomProperty` specifies a `portName` and `portDirection`. The host's serialized property source handles committing edits; custom property setters update the model value.
 
 Ports have a **name** for connection identity, a separate display **label**, a type name, and a direction. Input capacity defaults to one connection; outputs may feed multiple connections. `Port.maxConnections` can change an input's capacity.
 

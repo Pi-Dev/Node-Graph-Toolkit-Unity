@@ -112,7 +112,7 @@ namespace PiDev.NodeGraph.Demos
                 if (instance != null)
                     foreach (GraphConnection link in Connections)
                     {
-                        if (link.targetNode != index || !instance.HasProperty(link.inputName) ||
+                        if (link == null || link.targetNode != index || !instance.HasProperty(link.inputName) ||
                             !TryGetOutputValue(link.sourceNode, link.outputName, out object incoming)) continue;
                         if (incoming is float number) instance.SetFloat(link.inputName, number);
                         else if (incoming is Color colorValue) instance.SetColor(link.inputName, colorValue);

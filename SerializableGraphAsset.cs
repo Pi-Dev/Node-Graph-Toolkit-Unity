@@ -8,7 +8,8 @@ namespace PiDev.NodeGraph
 {
     /// <summary>Ready-to-use serializable graph storage and editing. Custom models can still implement INodeGraph directly.</summary>
     public abstract class SerializableGraphAsset : NodeGraphAsset, IGraphViewActions, IGraphAppearanceStore,
-        IGraphNodeEditActions, IGraphNodeTitleActions, IGraphNodeSizingActions, INodeCatalog, INodeTypePortCatalog
+        IGraphNodeEditActions, IGraphNodeTitleActions, IGraphNodeSizingActions, INodeCatalog,
+        INodeTypePortCatalog, IGraphPortTypeConverter
     {
         // The graph owns layout and persistence; simple model classes own only their data.
         [Serializable]
@@ -55,8 +56,18 @@ namespace PiDev.NodeGraph
         /// <summary>Supply available node definitions to graph hosts.</summary>
         public void GetNodeTypes(List<GraphNodeType> types) => Catalog.GetNodeTypes(types);
 
-        [SerializeField, HideInInspector] private List<NodeEntry> nodes = new();
-        [SerializeField, HideInInspector] private List<GraphConnection> connections = new();
+        /// <summary>Allow a graph to opt into compatible output-to-input port type pairs.</summary>
+        public virtual bool CanConvertPortType(string outputType, string inputType) => false;
+
+        /// <summary>Convert an incoming value for a connected input. Exact assignments need no override.</summary>
+        public virtual bool TryConvertPortValue(object value, Type inputType, out object convertedValue)
+        {
+            convertedValue = null;
+            return false;
+        }
+
+        [SerializeField] private List<NodeEntry> nodes = new();
+        [SerializeField] private List<GraphConnection> connections = new();
         public override int NodeCount => nodes.Count;
         public override IList<GraphConnection> Connections => connections;
 
@@ -64,11 +75,13 @@ namespace PiDev.NodeGraph
         public void SetNodeAppearance(int index, string json) => nodes[index].appearanceJson = json;
         public string GetConnectionAppearance(GraphConnection connection)
         {
+            if (connection == null) return null;
             int index = connections.IndexOf(connection);
             return index < 0 ? null : connections[index].appearanceJson;
         }
         public void SetConnectionAppearance(GraphConnection connection, string json)
         {
+            if (connection == null) return;
             int index = connections.IndexOf(connection);
             if (index < 0) return;
             GraphConnection stored = connections[index];
@@ -113,12 +126,17 @@ namespace PiDev.NodeGraph
                     model = JsonUtility.FromJson(JsonUtility.ToJson(model), model.GetType());
                     foreach (GraphConnection link in connections)
                     {
-                        if (link.targetNode != index) continue;
+                        if (link == null || link.targetNode != index) continue;
                         MemberInfo input = AttributePortSource.GetMember(model.GetType(), link.inputName, PortDirection.Input);
                         if (input == null) continue;
                         if (!TryGetOutputValue(link.sourceNode, link.outputName, visiting, out object incoming)) return false;
-                        if (input is FieldInfo field) field.SetValue(model, incoming);
-                        else if (input is PropertyInfo property && property.CanWrite) property.SetValue(model, incoming);
+                        Type inputType = input is FieldInfo field ? field.FieldType :
+                            input is PropertyInfo property && property.CanWrite ? property.PropertyType : null;
+                        if (inputType == null) continue;
+                        if (!GraphPortResolver.TryConvertPortValue(this, incoming, inputType,
+                            out object converted)) return false;
+                        if (input is FieldInfo inputField) inputField.SetValue(model, converted);
+                        else ((PropertyInfo)input).SetValue(model, converted);
                     }
                     NodeBehavior.Evaluate(model);
                 }
@@ -175,7 +193,7 @@ namespace PiDev.NodeGraph
         /// <summary>Add a connection without duplicating an existing link.</summary>
         public virtual void Connect(GraphConnection connection)
         {
-            if (connection.sourceNode < 0 || connection.sourceNode >= nodes.Count ||
+            if (connection == null || connection.sourceNode < 0 || connection.sourceNode >= nodes.Count ||
                 connection.targetNode < 0 || connection.targetNode >= nodes.Count) return;
             int capacity = GraphPortResolver.GetInputCapacity(this, connection.targetNode,
                 connection.inputName);
@@ -183,21 +201,25 @@ namespace PiDev.NodeGraph
             {
                 int occupants = 0;
                 foreach (GraphConnection old in connections)
-                    if (old.targetNode == connection.targetNode && old.inputName == connection.inputName)
+                    if (old != null && old.targetNode == connection.targetNode &&
+                        old.inputName == connection.inputName)
                         occupants++;
                 for (int i = 0; i < connections.Count && occupants >= capacity;)
                 {
-                    if (connections[i].targetNode == connection.targetNode &&
+                    if (connections[i] != null && connections[i].targetNode == connection.targetNode &&
                         connections[i].inputName == connection.inputName)
                     { connections.RemoveAt(i); occupants--; }
                     else i++;
                 }
             }
-            if (!connections.Contains(connection)) connections.Add(connection);
+            if (!connections.Contains(connection)) connections.Add(connection.Copy());
         }
 
         /// <summary>Remove the specified connection.</summary>
-        public virtual void Disconnect(GraphConnection connection) => connections.Remove(connection);
+        public virtual void Disconnect(GraphConnection connection)
+        {
+            if (connection != null) connections.Remove(connection);
+        }
 
         /// <summary>Remove nodes and their links, then remap surviving endpoint indices.</summary>
         public virtual void DeleteNodes(IReadOnlyCollection<int> nodeIndices)
@@ -216,7 +238,9 @@ namespace PiDev.NodeGraph
             for (int i = connections.Count - 1; i >= 0; i--)
             {
                 GraphConnection link = connections[i];
-                if (map[link.sourceNode] < 0 || map[link.targetNode] < 0)
+                if (link == null || link.sourceNode < 0 || link.sourceNode >= map.Length ||
+                    link.targetNode < 0 || link.targetNode >= map.Length ||
+                    map[link.sourceNode] < 0 || map[link.targetNode] < 0)
                     connections.RemoveAt(i);
                 else
                 {
@@ -239,10 +263,14 @@ namespace PiDev.NodeGraph
                 NodeEntry original = nodes[i];
                 var copy = new NodeEntry
                 {
-                    typeName = original.typeName, title = original.title, position = original.position,
-                    size = original.size, manuallySizedHorizontal = original.manuallySizedHorizontal,
+                    typeName = original.typeName,
+                    title = original.title,
+                    position = original.position,
+                    size = original.size,
+                    manuallySizedHorizontal = original.manuallySizedHorizontal,
                     manuallySizedVertical = original.manuallySizedVertical,
-                    savedPorts = new List<Port>(original.savedPorts), appearanceJson = original.appearanceJson,
+                    savedPorts = CopyPorts(original.savedPorts),
+                    appearanceJson = original.appearanceJson,
                     model = original.model == null ? null : JsonUtility.FromJson(JsonUtility.ToJson(original.model), original.model.GetType())
                 };
                 copy.position += offset;
@@ -253,7 +281,7 @@ namespace PiDev.NodeGraph
             for (int i = 0; i < originalLinks; i++)
             {
                 GraphConnection link = connections[i];
-                if (map.TryGetValue(link.sourceNode, out int source) &&
+                if (link != null && map.TryGetValue(link.sourceNode, out int source) &&
                     map.TryGetValue(link.targetNode, out int target))
                 {
                     GraphConnection copy = new GraphConnection(source, link.outputName, target, link.inputName);
@@ -263,5 +291,15 @@ namespace PiDev.NodeGraph
             }
         }
 
+        private static List<Port> CopyPorts(List<Port> source)
+        {
+            var copy = new List<Port>(source == null ? 0 : source.Count);
+            if (source == null) return copy;
+            foreach (Port port in source)
+                copy.Add(port == null ? null : port.Copy());
+            return copy;
+        }
     }
+
 }
+

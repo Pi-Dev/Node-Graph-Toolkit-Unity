@@ -11,10 +11,26 @@ namespace PiDev.NodeGraph.Editor
     {
         public override void OnInspectorGUI()
         {
+            serializedObject.Update();
             DrawBeforeDefaultInspector();
-            DrawDefaultInspector();
+            DrawGraphAssetProperties();
             DrawAfterDefaultInspector();
+            serializedObject.ApplyModifiedProperties();
             if (GUILayout.Button(EditGraphButtonText)) OpenGraph();
+        }
+
+        private void DrawGraphAssetProperties()
+        {
+            SerializedProperty property = serializedObject.GetIterator();
+            bool enterChildren = true;
+            while (property.NextVisible(enterChildren))
+            {
+                enterChildren = false;
+                if (property.depth == 0 && (property.name == "nodes" || property.name == "connections"))
+                    continue;
+                using (new EditorGUI.DisabledScope(property.propertyPath == "m_Script"))
+                    EditorGUILayout.PropertyField(property, true);
+            }
         }
 
         protected virtual string EditGraphButtonText => "Edit Graph";
@@ -85,7 +101,7 @@ namespace PiDev.NodeGraph.Editor
             {
                 string name = port.Name ?? member.Name;
                 foreach (GraphConnection link in asset.Connections)
-                    if (link.targetNode == index && link.inputName == name && GraphPortResolver.TryResolve(asset, link, out _))
+                    if (link != null && link.targetNode == index && link.inputName == name && GraphPortResolver.TryResolve(asset, link, out _))
                     {
                         string preview = asset.TryGetOutputValue(link.sourceNode, link.outputName, out object value)
                             ? Convert.ToString(value) : asset.GetNode(link.sourceNode).title + "." + link.outputName;
@@ -111,7 +127,7 @@ namespace PiDev.NodeGraph.Editor
         {
             string preview = asset.TryGetOutputValue(index, port, out object value) ? Convert.ToString(value) : "Not evaluated";
             foreach (GraphConnection link in asset.Connections)
-                if (link.sourceNode == index && link.outputName == port && link.targetNode >= 0 && link.targetNode < asset.NodeCount)
+                if (link != null && link.sourceNode == index && link.outputName == port && link.targetNode >= 0 && link.targetNode < asset.NodeCount)
                     preview += " -> " + asset.GetNode(link.targetNode).title + "." + link.inputName;
             using (new EditorGUI.DisabledScope(true)) EditorGUI.TextField(row, label, preview);
         }

@@ -99,9 +99,9 @@ namespace PiDev.NodeGraph.Editor.Views
         private readonly HashSet<int> focusReleaseNodes = new HashSet<int>();
         private readonly HashSet<int> focusReleaseLayoutSeen = new HashSet<int>();
         private bool connectingFromInput;
-        private GraphConnection? reconnecting;
-        private GraphConnection? selectedConnection;
-        private GraphConnection? pendingSplineDrag;
+        private GraphConnection reconnecting;
+        private GraphConnection selectedConnection;
+        private GraphConnection pendingSplineDrag;
         private Vector2 splineDragStart;
         private int connectionDragButton;
         private (int, string, PortDirection)? rightPort;
@@ -126,7 +126,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public Vector2 GraphMousePosition => (canvasMousePosition - Pan) / Zoom;
         public INodeDrawer GetNodeDrawer(int index) => nodeDrawers.TryGetValue(index, out INodeDrawer drawer)
             ? drawer : null;
-        public GraphConnection? SelectedConnection => selectedConnection;
+        public GraphConnection SelectedConnection => selectedConnection;
         public Color GetConnectionDefaultColor(GraphConnection connection)
         {
             bool resolved = GraphPortResolver.TryResolve(graph, connection, connectionPortScratch, out _);
@@ -159,17 +159,18 @@ namespace PiDev.NodeGraph.Editor.Views
             EditorGUIUtility.editingTextField && !focusReleaseNodes.Contains(nodeIndex) && (textEditingNode >= 0
                 ? nodeIndex != textEditingNode : !selectedNodes.Contains(nodeIndex));
         public event Action<int> SelectionChanged;
+        public event Action<int> NodeDoubleClicked;
         public event Action<Vector2> AddNodeRequested;
         public event Action<int, string, bool, Vector2> ConnectionDropped;
         private int pendingConnectionNode = -1;
         private string pendingConnectionPort;
         private bool pendingConnectionFromInput;
         private Vector2 pendingConnectionEnd;
-        private GraphConnection? pendingReconnect;
+        private GraphConnection pendingReconnect;
         private bool suppressNextContextClick;
         private double suppressContextUntil;
 
-        public GraphConnection? PendingReconnect => pendingReconnect;
+        public GraphConnection PendingReconnect => pendingReconnect;
         public void ClearPendingConnection()
         {
             pendingConnectionNode = -1;
@@ -237,7 +238,8 @@ namespace PiDev.NodeGraph.Editor.Views
                 IList<GraphConnection> connections = graph.Connections;
                 if (connections == null) continue;
                 foreach (GraphConnection connection in connections)
-                    if (connection.sourceNode == current && !visited.Contains(connection.targetNode))
+                    if (connection != null && connection.sourceNode == current &&
+                        !visited.Contains(connection.targetNode))
                         pending.Enqueue(connection.targetNode);
             }
         }
@@ -478,10 +480,10 @@ namespace PiDev.NodeGraph.Editor.Views
         // noodles. Only the widget's supplied rect clips this scope.
         public CanvasDrawingScope BeginCanvasDrawing() => new CanvasDrawingScope(this);
 
-        public struct CanvasDrawingScope : IDisposable
+        public class CanvasDrawingScope : IDisposable
         {
             private readonly Matrix4x4 previousGuiMatrix;
-            private readonly bool active;
+            private bool active;
 
             internal CanvasDrawingScope(NodeGraphView view)
             {
@@ -496,6 +498,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 if (!active) return;
                 Handles.matrix = Matrix4x4.identity;
                 GUI.matrix = previousGuiMatrix;
+                active = false;
             }
         }
 
@@ -642,6 +645,7 @@ namespace PiDev.NodeGraph.Editor.Views
             for (int i = 0; i < connections.Count; i++)
             {
                 GraphConnection connection = connections[i];
+                if (connection == null) continue;
                 if (connection.targetNode != node || connection.inputName != input) continue;
                 StartReconnect(connection, true, 0);
                 return true;
@@ -727,7 +731,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 for (int i = 0; i < connections.Count; i++)
                 {
                     GraphConnection c = connections[i];
-                    if (reconnecting.HasValue && c.Equals(reconnecting.Value)) continue;
+                    if (c == null || reconnecting != null && c.Equals(reconnecting)) continue;
                     bool resolved = GraphPortResolver.TryResolve(graph, c, connectionPortScratch, out _);
                     if (!portRects.TryGetValue((c.sourceNode, c.outputName, PortDirection.Output), out Rect a) ||
                         !portRects.TryGetValue((c.targetNode, c.inputName, PortDirection.Input), out Rect b)) continue;
@@ -763,10 +767,10 @@ namespace PiDev.NodeGraph.Editor.Views
 
         private void DrawSelectedConnection()
         {
-            if (!selectedConnection.HasValue || graph == null ||
-                !graph.Connections.Contains(selectedConnection.Value) ||
-                reconnecting.HasValue && reconnecting.Value.Equals(selectedConnection.Value)) return;
-            GraphConnection link = selectedConnection.Value;
+            if (selectedConnection == null || graph == null ||
+                !graph.Connections.Contains(selectedConnection) ||
+                reconnecting != null && reconnecting.Equals(selectedConnection)) return;
+            GraphConnection link = selectedConnection;
             if (!portRects.TryGetValue((link.sourceNode, link.outputName, PortDirection.Output), out Rect a) ||
                 !portRects.TryGetValue((link.targetNode, link.inputName, PortDirection.Input), out Rect b)) return;
             ConnectionDrawer?.Draw(new ConnectionDrawContext
@@ -779,11 +783,17 @@ namespace PiDev.NodeGraph.Editor.Views
 
         private bool TryFindConnectionAt(Vector2 point, out GraphConnection found, int ignoredNode = -1)
         {
-            found = default;
+            found = null;
             if (graph == null || ConnectionDrawer?.PathAction == null) return false;
             float best = 8f / Zoom;
             foreach (GraphConnection link in graph.Connections)
             {
+                if (link == null) continue;
+                // Default or partially serialized records have no real endpoints and
+                // must not intercept the empty-canvas picker.
+                if (link.sourceNode < 0 || link.sourceNode >= graph.NodeCount ||
+                    link.targetNode < 0 || link.targetNode >= graph.NodeCount ||
+                    string.IsNullOrEmpty(link.outputName) || string.IsNullOrEmpty(link.inputName)) continue;
                 if (link.sourceNode == ignoredNode || link.targetNode == ignoredNode) continue;
                 if (!portRects.TryGetValue((link.sourceNode, link.outputName, PortDirection.Output), out Rect a) ||
                     !portRects.TryGetValue((link.targetNode, link.inputName, PortDirection.Input), out Rect b)) continue;
@@ -805,19 +815,20 @@ namespace PiDev.NodeGraph.Editor.Views
                     found = link;
                 }
             }
-            return best < 8f / Zoom;
+            return found != null;
         }
 
         private bool TryFindClosestOutputConnection((int, string, PortDirection) port,
             Vector2 point, out GraphConnection found)
         {
-            found = default;
+            found = null;
             if (graph?.Connections == null || ConnectionDrawer?.PathAction == null ||
                 !portRects.TryGetValue(port, out Rect output)) return false;
             float best = float.PositiveInfinity;
             bool matched = false;
             foreach (GraphConnection link in graph.Connections)
             {
+                if (link == null) continue;
                 if (link.sourceNode != port.Item1 || link.outputName != port.Item2 ||
                     !portRects.TryGetValue((link.targetNode, link.inputName, PortDirection.Input), out Rect input))
                     continue;
@@ -858,34 +869,30 @@ namespace PiDev.NodeGraph.Editor.Views
                 !portTypes.TryGetValue(targetKey, out string targetType)) return;
             var nodePorts = new List<PortState>();
             GraphPortResolver.GetPorts(graph, nodeIndex, nodePorts);
-            Port? input = null, output = null;
+            Port input = null, output = null;
             foreach (PortState state in nodePorts)
             {
                 if (state.missing) continue;
                 Port port = state.port;
-                if (!input.HasValue && port.direction == PortDirection.Input &&
-                    CompatiblePortTypes(sourceType, port.typeName)) input = port;
-                if (!output.HasValue && port.direction == PortDirection.Output &&
-                    CompatiblePortTypes(port.typeName, targetType)) output = port;
+                if (input == null && port.direction == PortDirection.Input &&
+                    GraphPortResolver.ArePortTypesCompatible(graph, sourceType, port.typeName)) input = port;
+                if (output == null && port.direction == PortDirection.Output &&
+                    GraphPortResolver.ArePortTypesCompatible(graph, port.typeName, targetType)) output = port;
             }
-            if (!input.HasValue) return;
+            if (input == null) return;
             actions?.Disconnect(old);
             GraphConnection incoming = new GraphConnection(old.sourceNode, old.outputName, nodeIndex,
-                input.Value.name) { appearanceJson = old.appearanceJson };
+                input.name) { appearanceJson = old.appearanceJson };
             actions?.Connect(incoming);
-            if (output.HasValue)
+            if (output != null)
             {
-                GraphConnection outgoing = new GraphConnection(nodeIndex, output.Value.name,
+                GraphConnection outgoing = new GraphConnection(nodeIndex, output.name,
                     old.targetNode, old.inputName) { appearanceJson = old.appearanceJson };
                 actions?.Connect(outgoing);
             }
             selectedConnection = null;
             Refresh();
         }
-
-        private static bool CompatiblePortTypes(string output, string input) =>
-            string.IsNullOrEmpty(output) || string.IsNullOrEmpty(input) || output == input ||
-            output == "float" && input == nameof(Vector3);
 
         private void HandleCanvasEvents(Rect rect)
         {
@@ -899,7 +906,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 (actions as IGraphNodeMoveTransaction)?.EndNodeMove(pendingNodeDrag);
                 pendingNodeDrag = -1;
             }
-            if (evt.type == EventType.MouseUp && pendingSplineDrag.HasValue && !rect.Contains(mouse))
+            if (evt.type == EventType.MouseUp && pendingSplineDrag != null && !rect.Contains(mouse))
             {
                 pendingSplineDrag = null;
                 evt.Use();
@@ -917,11 +924,11 @@ namespace PiDev.NodeGraph.Editor.Views
                 ClearSelection();
                 evt.Use();
             }
-            else if (evt.type == EventType.MouseDrag && pendingSplineDrag.HasValue)
+            else if (evt.type == EventType.MouseDrag && pendingSplineDrag != null)
             {
                 if (Vector2.Distance(mouse, splineDragStart) >= 4f)
                 {
-                    GraphConnection link = pendingSplineDrag.Value;
+                    GraphConnection link = pendingSplineDrag;
                     pendingSplineDrag = null;
                     if (portRects.TryGetValue((link.sourceNode, link.outputName,
                         PortDirection.Output), out Rect output) &&
@@ -938,7 +945,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 }
                 evt.Use();
             }
-            else if (evt.type == EventType.MouseUp && pendingSplineDrag.HasValue)
+            else if (evt.type == EventType.MouseUp && pendingSplineDrag != null)
             {
                 pendingSplineDrag = null;
                 evt.Use();
@@ -977,6 +984,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 int hit = FindNodeAt(graphMouse);
                 if (hit >= 0)
                 {
+                    if (evt.clickCount == 2) NodeDoubleClicked?.Invoke(hit);
                     if (!selectedNodes.Contains(hit) || evt.shift || evt.control || evt.command)
                         SelectNode(hit, evt.shift || evt.control || evt.command);
                     pendingNodeDrag = hit;
@@ -1021,7 +1029,7 @@ namespace PiDev.NodeGraph.Editor.Views
             menu.AddItem(new GUIContent("Detach"), false, () =>
             {
                 foreach (GraphConnection link in new List<GraphConnection>(graph.Connections))
-                    if (link.sourceNode == nodeIndex || link.targetNode == nodeIndex)
+                    if (link != null && (link.sourceNode == nodeIndex || link.targetNode == nodeIndex))
                         actions?.Disconnect(link);
                 selectedConnection = null;
                 Refresh();
@@ -1044,11 +1052,12 @@ namespace PiDev.NodeGraph.Editor.Views
             {
                 int candidate = nodeOrder[order];
                 if (!nodeDrawers.TryGetValue(candidate, out INodeDrawer view) ||
-                    !(view is BaseNodeDrawer drawer) ||
-                    !drawer.Sizing.AllowHorizontalResize && !drawer.Sizing.AllowVerticalResize)
-                    continue;
+                    !(view is BaseNodeDrawer drawer)) continue;
                 Rect bounds = drawer.Rect;
                 if (bounds.width <= 0f || bounds.height <= 0f) continue;
+
+                bool canResize = drawer.Sizing.AllowHorizontalResize || drawer.Sizing.AllowVerticalResize;
+                if (!canResize && !bounds.Contains(point)) continue;
                 Vector2 topLeft = new Vector2(bounds.xMin, bounds.yMin);
                 Vector2 topRight = new Vector2(bounds.xMax, bounds.yMin);
                 Vector2 bottomLeft = new Vector2(bounds.xMin, bounds.yMax);
@@ -1057,7 +1066,18 @@ namespace PiDev.NodeGraph.Editor.Views
                 else if ((point - topRight).sqrMagnitude <= reachSquared) corner = ResizeCorner.TopRight;
                 else if ((point - bottomLeft).sqrMagnitude <= reachSquared) corner = ResizeCorner.BottomLeft;
                 else if ((point - bottomRight).sqrMagnitude <= reachSquared) corner = ResizeCorner.BottomRight;
-                else continue;
+                else
+                {
+                    // A visible node owns the cursor anywhere inside its bounds, even if
+                    // the cursor is near a resize corner belonging to a covered node.
+                    if (bounds.Contains(point)) break;
+                    continue;
+                }
+                if (!canResize)
+                {
+                    if (bounds.Contains(point)) break;
+                    continue;
+                }
                 index = candidate;
                 return true;
             }
@@ -1157,9 +1177,9 @@ namespace PiDev.NodeGraph.Editor.Views
                 rightPort = null;
                 GUIUtility.hotControl = 0;
                 foreach (GraphConnection link in new List<GraphConnection>(graph.Connections))
-                    if (port.Item3 == PortDirection.Input
+                    if (link != null && (port.Item3 == PortDirection.Input
                         ? link.targetNode == port.Item1 && link.inputName == port.Item2
-                        : link.sourceNode == port.Item1 && link.outputName == port.Item2)
+                        : link.sourceNode == port.Item1 && link.outputName == port.Item2))
                         actions?.Disconnect(link);
                 selectedConnection = null;
                 Refresh();
@@ -1248,14 +1268,18 @@ namespace PiDev.NodeGraph.Editor.Views
                 evt.Use();
                 return;
             }
-            if (evt.type == EventType.MouseDown && evt.button == 1 && rect.Contains(mouse))
+            // Unity emits ContextClick after the right-button MouseDown/MouseUp pair.
+            // Opening the picker on MouseDown makes that trailing event land outside
+            // the popup and immediately close it.
+            if (evt.type == EventType.ContextClick && rect.Contains(mouse))
             {
                 evt.Use();
                 int node = FindNodeAt(graphMouse);
                 if (node >= 0) ShowNodeContextMenu(node);
                 else if (TryFindConnectionAt(graphMouse, out GraphConnection link))
                     ConnectionDrawer?.RightClickAction?.Invoke(this, link);
-                else AddNodeRequested?.Invoke(graphMouse);
+                else if (AddNodeRequested != null) AddNodeRequested.Invoke(graphMouse);
+                else Debug.LogError("PdNodeGraph received a right-click on empty canvas, but no node-picker handler is registered.");
                 return;
             }
             if (connectingNode >= 0)
@@ -1281,15 +1305,17 @@ namespace PiDev.NodeGraph.Editor.Views
                     {
                         string a = portTypes[startKey];
                         string b = portTypes[endPort];
-                        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a == b)
+                        string outputType = connectingFromInput ? b : a;
+                        string inputType = connectingFromInput ? a : b;
+                        if (GraphPortResolver.ArePortTypesCompatible(graph, outputType, inputType))
                         {
                             GraphConnection link = connectingFromInput
                                 ? new GraphConnection(endPort.Item1, endPort.Item2, connectingNode, connectingOutput)
                                 : new GraphConnection(connectingNode, connectingOutput, endPort.Item1, endPort.Item2);
-                            if (reconnecting.HasValue) link.appearanceJson = reconnecting.Value.appearanceJson;
-                            if (!reconnecting.HasValue || !reconnecting.Value.Equals(link))
+                            if (reconnecting != null) link.appearanceJson = reconnecting.appearanceJson;
+                            if (reconnecting == null || !reconnecting.Equals(link))
                             {
-                                if (reconnecting.HasValue) actions?.Disconnect(reconnecting.Value);
+                                if (reconnecting != null) actions?.Disconnect(reconnecting);
                                 actions?.Connect(link);
                                 selectedConnection = link;
                                 Refresh();
@@ -1307,7 +1333,7 @@ namespace PiDev.NodeGraph.Editor.Views
                         int sourceNode = connectingNode;
                         string sourcePort = connectingOutput;
                         bool fromInput = connectingFromInput;
-                        GraphConnection? oldLink = reconnecting;
+                        GraphConnection oldLink = reconnecting;
                         INodeGraph dropGraph = graph;
                         object sourceModel = graph.GetNode(sourceNode).model;
                         object targetModel = graph.GetNode(bodyNode).model;
@@ -1324,8 +1350,8 @@ namespace PiDev.NodeGraph.Editor.Views
                             GraphConnection link = fromInput
                                 ? new GraphConnection(bodyNode, port, sourceNode, sourcePort)
                                 : new GraphConnection(sourceNode, sourcePort, bodyNode, port);
-                            if (oldLink.HasValue) link.appearanceJson = oldLink.Value.appearanceJson;
-                            if (oldLink.HasValue) actions?.Disconnect(oldLink.Value);
+                            if (oldLink != null) link.appearanceJson = oldLink.appearanceJson;
+                            if (oldLink != null) actions?.Disconnect(oldLink);
                             actions?.Connect(link);
                             selectedConnection = link;
                             if (graph is UnityEngine.Object changedAsset) EditorUtility.SetDirty(changedAsset);
@@ -1339,7 +1365,7 @@ namespace PiDev.NodeGraph.Editor.Views
                         int sourceNode = connectingNode;
                         string output = connectingOutput;
                         bool fromInput = connectingFromInput;
-                        GraphConnection? oldLink = reconnecting;
+                        GraphConnection oldLink = reconnecting;
                         CancelConnectionDrag();
                         pendingConnectionNode = sourceNode;
                         pendingConnectionPort = output;
@@ -1443,7 +1469,9 @@ namespace PiDev.NodeGraph.Editor.Views
                     hoveredNode >= 0 && hoveredNode != candidate.Item1 ||
                     missingPorts.Contains(candidate) ||
                     !portTypes.TryGetValue(candidate, out string targetType) ||
-                    !CompatiblePortTypes(sourceType, targetType)) continue;
+                    !(connectingFromInput
+                        ? GraphPortResolver.ArePortTypesCompatible(graph, targetType, sourceType)
+                        : GraphPortResolver.ArePortTypesCompatible(graph, sourceType, targetType))) continue;
                 float distance = (graphPosition - port.Value.center).sqrMagnitude;
                 if (distance > closest) continue;
                 closest = distance;

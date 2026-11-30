@@ -358,7 +358,7 @@ namespace PiDev.NodeGraph.Demos
             Material material = null;
             if (graph.Graph is AdvancedDemoGraph asset)
                 foreach (GraphConnection link in asset.Connections)
-                    if (link.targetNode == nodeIndex && link.inputName == "Material" &&
+                    if (link != null && link.targetNode == nodeIndex && link.inputName == "Material" &&
                         asset.TryGetOutputValue(link.sourceNode, link.outputName, out object value))
                     { material = value as Material; break; }
             window.DrawMeshPreview(preview, model.mesh, material,

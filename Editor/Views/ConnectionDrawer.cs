@@ -28,16 +28,24 @@ namespace PiDev.NodeGraph.Editor.Views
     }
 
     /// <summary>One request, in graph coordinates. Preview colors still run from output toward input.</summary>
-    public struct ConnectionDrawContext
+    public class ConnectionDrawContext
     {
         public Vector2 Start, End;
         public Color BeginColor, EndColor;
         public float TangentLimit;
         public bool IsPreview, FromInput, Selected;
         public NodeGraphView Graph;
-        public GraphConnection? Connection;
+        public GraphConnection Connection;
         public bool Unresolved;
         public float? WidthOverride;
+
+        public ConnectionDrawContext Copy() => new ConnectionDrawContext
+        {
+            Start = Start, End = End, BeginColor = BeginColor, EndColor = EndColor,
+            TangentLimit = TangentLimit, IsPreview = IsPreview, FromInput = FromInput,
+            Selected = Selected, Graph = Graph, Connection = Connection,
+            Unresolved = Unresolved, WidthOverride = WidthOverride
+        };
     }
 
     /// <summary>
@@ -59,8 +67,9 @@ namespace PiDev.NodeGraph.Editor.Views
         private Vector3[] points;
         private Vector3[] canvasPoints;
         private Color[] colors, glowColors;
-        private readonly Dictionary<GraphConnection, (string json, JObject values)> appearanceCache =
-            new Dictionary<GraphConnection, (string, JObject)>();
+        private readonly Dictionary<(int sourceNode, string outputName, int targetNode, string inputName),
+            (string json, JObject values)> appearanceCache =
+            new Dictionary<(int, string, int, string), (string, JObject)>();
 
         public ConnectionDrawer(ConnectionDrawerSettings settings = null)
         {
@@ -88,25 +97,28 @@ namespace PiDev.NodeGraph.Editor.Views
         /// <summary>Hosts can include link identity so injected callbacks can style individual connections.</summary>
         public virtual void Draw(ConnectionDrawContext context)
         {
+            if (context == null) return;
+            context = context.Copy();
             if (Event.current.type != EventType.Repaint) return;
             if (!context.Selected)
             {
                 context.BeginColor = Settings.BeginColor ?? context.BeginColor;
                 context.EndColor = Settings.EndColor ?? context.EndColor;
             }
-            if (context.Connection.HasValue)
+            if (context.Connection != null)
             {
                 // SerializableGraphAsset carries the appearance on the connection
                 // record; other graphs can provide it through the optional store.
-                string json = context.Connection.Value.appearanceJson;
+                string json = context.Connection.appearanceJson;
                 if ((context.Selected || string.IsNullOrEmpty(json)) &&
                     context.Graph?.Graph is IGraphAppearanceStore store)
-                    json = store.GetConnectionAppearance(context.Connection.Value);
+                    json = store.GetConnectionAppearance(context.Connection);
                 if (!string.IsNullOrEmpty(json))
                 {
-                    GraphConnection link = context.Connection.Value;
-                    if (!appearanceCache.TryGetValue(link, out var cached) || cached.json != json)
-                        appearanceCache[link] = cached = (json, AppearanceJson.Parse(json));
+                    GraphConnection link = context.Connection;
+                    var key = (link.sourceNode, link.outputName, link.targetNode, link.inputName);
+                    if (!appearanceCache.TryGetValue(key, out var cached) || cached.json != json)
+                        appearanceCache[key] = cached = (json, AppearanceJson.Parse(json));
                     JObject values = cached.values;
                     Color? color = AppearanceJson.ReadColor(values, "Color");
                     if (color.HasValue) context.BeginColor = context.EndColor = color.Value;

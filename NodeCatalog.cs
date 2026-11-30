@@ -106,7 +106,13 @@ namespace PiDev.NodeGraph
             {
                 var metadata = entry.Value.GetCustomAttribute<GraphNodeAttribute>(true);
                 if (metadata?.ShowInPicker == false) continue;
-                result.Add(entries[entry.Key]);
+                GraphNodeType entryData = entries[entry.Key];
+                result.Add(new GraphNodeType
+                {
+                    typeName = entryData.typeName,
+                    label = entryData.label,
+                    category = entryData.category
+                });
             }
         }
 

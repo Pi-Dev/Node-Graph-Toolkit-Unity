@@ -15,7 +15,7 @@ namespace PiDev.NodeGraph.Editor.Views
 
         public static void ApplyNode(JObject values, NodeDrawerSettings settings)
         {
-            ApplyFloat(values, "HeaderContrast", value => settings.HeaderContrast = value);
+            ApplyColor(values, "PanelTint", value => settings.PanelTint = value);
             ApplyColor(values, "SelectedTint", value => settings.SelectedTint = value);
             ApplyFloat(values, "CornerRadius", value => settings.CornerRadius = value);
             ApplyFloat(values, "BorderWidth", value =>
@@ -28,6 +28,7 @@ namespace PiDev.NodeGraph.Editor.Views
             ApplyColor(values, "PanelColor", value => settings.BackgroundColor = value);
             ApplyColor(values, "HeaderColor", value => settings.HeaderColor = value);
             ApplyColor(values, "BorderColor", value => settings.BorderColor = value);
+            ApplyColor(values, "SelectedBorderColor", value => settings.SelectedBorderColor = value);
             ApplyColor(values, "GlowColor", value => settings.GlowColor = value);
             ApplyColor(values, "DefaultPortColor", value => settings.DefaultPortColor = value);
             ApplyColor(values, "SocketBorderColor", value => settings.SocketBorderColor = value);
@@ -40,13 +41,12 @@ namespace PiDev.NodeGraph.Editor.Views
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Appearance", EditorStyles.boldLabel);
             Color panel = defaults.BackgroundColor ?? (EditorGUIUtility.isProSkin
-                ? new Color(0.23f, 0.23f, 0.23f) : new Color(0.73f, 0.73f, 0.73f));
+                ? new Color(0.28f, 0.28f, 0.28f, 0.7f) : new Color(0.82f, 0.82f, 0.82f, 0.7f));
             DrawColor(records, "PanelColor", "Panel", panel);
-            DrawColor(records, "HeaderColor", "Header", record => defaults.HeaderColor ??
-                Color.Lerp(ReadColor(record, "PanelColor") ?? panel,
-                    EditorGUIUtility.isProSkin ? Color.white : Color.black,
-                    record["HeaderContrast"]?.Value<float>() ?? defaults.HeaderContrast));
-            DrawFloat(records, "HeaderContrast", "Header Contrast", defaults.HeaderContrast);
+            Color header = defaults.HeaderColor ?? (EditorGUIUtility.isProSkin
+                ? new Color(0.23f, 0.23f, 0.23f, 0.7f) : new Color(0.73f, 0.73f, 0.73f, 0.7f));
+            DrawColor(records, "HeaderColor", "Header", header);
+            DrawColor(records, "PanelTint", "Panel Tint", defaults.PanelTint ?? Color.clear);
             DrawColor(records, "SelectedTint", "Selected Tint", defaults.SelectedTint ??
                 new Color(selectionColor.r, selectionColor.g, selectionColor.b, 0.18f));
             DrawFloat(records, "CornerRadius", "Corner Radius", defaults.CornerRadius);
@@ -54,6 +54,8 @@ namespace PiDev.NodeGraph.Editor.Views
             DrawColor(records, "BorderColor", "Border", defaults.BorderColor ??
                 new Color(EditorStyles.label.normal.textColor.r,
                     EditorStyles.label.normal.textColor.g, EditorStyles.label.normal.textColor.b, 0.45f));
+            DrawColor(records, "SelectedBorderColor", "Selected Border",
+                defaults.SelectedBorderColor ?? selectionColor);
             DrawColor(records, "GlowColor", "Glow", defaults.GlowColor ??
                 defaults.SelectionColor ?? selectionColor);
             DrawBool(records, "DrawBorder", "Draw Border", defaults.DrawBorder);

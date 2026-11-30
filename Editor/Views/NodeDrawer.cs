@@ -26,9 +26,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public float SocketBorderWidth = 1.2f;
         // Frame strokes remain a consistent thickness at every zoom.
         public float BorderWidth = 1f, SelectedBorderWidth = 1.5f, DividerWidth = 1f;
-        public float HeaderContrast = 0.12f;
-        public Color? SelectedTint;
-        public float BackgroundOpacity = 0.7f;
+        public Color? PanelTint, SelectedTint;
         // Selected-node glow.
         public float GlowWidth = 12f, GlowOpacity = 0.035f;
         public int GlowLayers = 6;
@@ -38,7 +36,7 @@ namespace PiDev.NodeGraph.Editor.Views
         public int CornerSegments = 8;
         public bool DrawDivider = true, DrawBorder = true;
         // Theme-derived defaults can be overridden independently, without replacing any callbacks.
-        public Color? BackgroundColor, HeaderColor, BorderColor, DividerColor;
+        public Color? BackgroundColor, HeaderColor, BorderColor, SelectedBorderColor, DividerColor;
         public Color? SelectionColor, TitleColor, InputLabelColor, OutputLabelColor;
         public Color SocketBorderColor = new Color(0f, 0f, 0f, 0.8f);
         public Color MissingPortColor = Color.red;
@@ -87,6 +85,8 @@ namespace PiDev.NodeGraph.Editor.Views
         public Func<FieldInfo, bool> FieldSizingFilter { get; set; }
         private static Texture2D socketTexture, multiInputSocketTexture;
         private readonly NodeGraphView owner;
+        private readonly List<NodeCustomProperty> customProperties = new List<NodeCustomProperty>();
+        protected IReadOnlyList<NodeCustomProperty> CustomProperties => customProperties;
         private string titleDraft;
         private bool titleEditing;
         private bool titleFocusPending;
@@ -105,6 +105,8 @@ namespace PiDev.NodeGraph.Editor.Views
             if (Sizing.FixedSize.y > 0f) Sizing.Vertical = SizingMode.Fixed;
             DefaultSettings = settings ?? new NodeDrawerSettings();
             Settings = DefaultSettings.Copy();
+            if (node.model is INodeCustomPropertySource customPropertySource)
+                customPropertySource.GetCustomProperties(customProperties);
             AppearanceInspectorAction = records => AppearanceJson.DrawNode(records,
                 DefaultSettings, owner.SelectionColor);
             FrameAction = DrawDefaultFrame;
@@ -122,7 +124,24 @@ namespace PiDev.NodeGraph.Editor.Views
             // NodeGraphView measures layouts in OnGUI, before drawing or framing.
         }
 
-        public override void ApplyAppearance(JObject values) => AppearanceJson.ApplyNode(values, Settings);
+        public override void ApplyAppearance(JObject values)
+        {
+            Settings.BackgroundColor = DefaultSettings.BackgroundColor;
+            Settings.HeaderColor = DefaultSettings.HeaderColor;
+            Settings.PanelTint = DefaultSettings.PanelTint;
+            Settings.SelectedTint = DefaultSettings.SelectedTint;
+            Settings.BorderColor = DefaultSettings.BorderColor;
+            Settings.SelectedBorderColor = DefaultSettings.SelectedBorderColor;
+            Settings.GlowColor = DefaultSettings.GlowColor;
+            Settings.DefaultPortColor = DefaultSettings.DefaultPortColor;
+            Settings.SocketBorderColor = DefaultSettings.SocketBorderColor;
+            Settings.CornerRadius = DefaultSettings.CornerRadius;
+            Settings.BorderWidth = DefaultSettings.BorderWidth;
+            Settings.SelectedBorderWidth = DefaultSettings.SelectedBorderWidth;
+            Settings.DrawBorder = DefaultSettings.DrawBorder;
+            Settings.DrawDivider = DefaultSettings.DrawDivider;
+            AppearanceJson.ApplyNode(values, Settings);
+        }
 
         /// <summary>Recalculate size without moving the node. Settings changes therefore affect rendering and hit bounds together.</summary>
         public virtual void UpdateLayout(IGraphViewVisuals visuals)
@@ -162,6 +181,7 @@ namespace PiDev.NodeGraph.Editor.Views
             int inputs = 0, outputs = 0;
             foreach (PortState port in ports)
             {
+                if (port == null || port.port == null) continue;
                 bool consumed = !port.missing && (PortRowAction != null
                     ? PortRowAction(port).HasValue
                     : visuals is IGraphBodyPortLayout layout &&
@@ -184,10 +204,12 @@ namespace PiDev.NodeGraph.Editor.Views
                         BindingFlags.Public | BindingFlags.NonPublic))
                     {
                         if (field.IsNotSerialized || field.IsDefined(typeof(ResultAttribute), true) ||
+                            field.IsDefined(typeof(HideInInspector), true) ||
                             !field.IsPublic && !field.IsDefined(typeof(SerializeField), true) ||
                             FieldSizingFilter != null && !FieldSizingFilter(field)) continue;
-                        float label = EditorStyles.label.CalcSize(new GUIContent(
-                            ObjectNames.NicifyVariableName(field.Name))).x + 8f;
+                        float label = field.IsDefined(typeof(NodeHideLabelAttribute), true) ? 0f :
+                            EditorStyles.label.CalcSize(new GUIContent(
+                                ObjectNames.NicifyVariableName(field.Name))).x + 8f;
                         float value = field.FieldType == typeof(string)
                             ? Mathf.Clamp(EditorStyles.textField.CalcSize(new GUIContent(field.GetValue(node.model) as string ?? "")).x + 18f,
                                 Settings.MinimumFieldWidth, 280f)
@@ -195,6 +217,16 @@ namespace PiDev.NodeGraph.Editor.Views
                         bodyWidth = Mathf.Max(bodyWidth, Settings.BodyPaddingX * 2f + label + value +
                             Settings.LabelPadding);
                     }
+                if (customProperties.Count > 0)
+                {
+                    foreach (NodeCustomProperty property in customProperties)
+                    {
+                        if (property == null) continue;
+                        float label = EditorStyles.label.CalcSize(new GUIContent(property.label)).x + 8f;
+                        bodyWidth = Mathf.Max(bodyWidth, Settings.BodyPaddingX * 2f + label + 70f +
+                            Settings.LabelPadding);
+                    }
+                }
                 width = Mathf.Max(1f, Settings.Width, titleWidth, bodyWidth);
             }
             return new Vector2(width,
@@ -224,10 +256,9 @@ namespace PiDev.NodeGraph.Editor.Views
             bool selected = graph.IsSelected(nodeIndex);
             Color selection = Settings.SelectionColor ?? graph.SelectionColor;
             Color background = Settings.BackgroundColor ?? (EditorGUIUtility.isProSkin
-                ? new Color(0.23f, 0.23f, 0.23f) : new Color(0.73f, 0.73f, 0.73f));
-            background.a *= Mathf.Clamp01(Settings.BackgroundOpacity);
-            Color title = Settings.HeaderColor ?? Color.Lerp(background,
-                EditorGUIUtility.isProSkin ? Color.white : Color.black, Settings.HeaderContrast);
+                ? new Color(0.28f, 0.28f, 0.28f, 0.7f) : new Color(0.82f, 0.82f, 0.82f, 0.7f));
+            Color title = Settings.HeaderColor ?? (EditorGUIUtility.isProSkin
+                ? new Color(0.23f, 0.23f, 0.23f, 0.7f) : new Color(0.73f, 0.73f, 0.73f, 0.7f));
             Color border = Settings.BorderColor ?? new Color(EditorStyles.label.normal.textColor.r,
                 EditorStyles.label.normal.textColor.g, EditorStyles.label.normal.textColor.b, 0.45f);
             float radius = Mathf.Clamp(Settings.CornerRadius * graph.Zoom, 0f,
@@ -247,15 +278,19 @@ namespace PiDev.NodeGraph.Editor.Views
                         Handles.DrawAAPolyLine(Settings.SelectedBorderWidth + Settings.GlowWidth *
                             layer / Mathf.Max(1, Settings.GlowLayers), outline);
                     }
-                Color tint = Settings.SelectedTint ?? new Color(selection.r, selection.g, selection.b, 0.18f);
-                Handles.color = selected ? Color.Lerp(background,
-                    new Color(tint.r, tint.g, tint.b, background.a), Mathf.Clamp01(tint.a)) : background;
+                Color tint = selected
+                    ? Settings.SelectedTint ?? new Color(selection.r, selection.g, selection.b, 0.18f)
+                    : Settings.PanelTint ?? Color.clear;
+                Handles.color = tint.a > 0f
+                    ? Color.Lerp(background, new Color(tint.r, tint.g, tint.b, background.a), Mathf.Clamp01(tint.a))
+                    : background;
                 Handles.DrawAAConvexPolygon(fill);
                 Rect titleRect = new Rect(rect.x, rect.y, rect.width,
                     Mathf.Min(rect.height, Settings.HeaderHeight * graph.Zoom));
                 BuildRoundedRect(titleRect, Mathf.Min(radius, titleRect.height), header, true, corners);
-                Handles.color = selected ? Color.Lerp(title,
-                    new Color(tint.r, tint.g, tint.b, title.a), Mathf.Clamp01(tint.a)) : title;
+                Handles.color = tint.a > 0f
+                    ? Color.Lerp(title, new Color(tint.r, tint.g, tint.b, title.a), Mathf.Clamp01(tint.a))
+                    : title;
                 Handles.DrawAAConvexPolygon(header);
                 if (Settings.DrawDivider)
                 {
@@ -265,7 +300,7 @@ namespace PiDev.NodeGraph.Editor.Views
                 }
                 if (Settings.DrawBorder)
                 {
-                    Handles.color = selected ? selection : border;
+                    Handles.color = selected ? Settings.SelectedBorderColor ?? selection : border;
                     Handles.DrawAAPolyLine(selected ? Settings.SelectedBorderWidth : Settings.BorderWidth, outline);
                 }
             }
@@ -358,6 +393,7 @@ namespace PiDev.NodeGraph.Editor.Views
             int inputRow = 0, outputRow = 0;
             foreach (PortState state in ports)
             {
+                if (state == null || state.port == null) continue;
                 bool input = state.port.direction == PortDirection.Input;
                 float offset = 0f;
                 bool consumed = false;
@@ -399,6 +435,7 @@ namespace PiDev.NodeGraph.Editor.Views
             if (Event.current.type != EventType.Repaint) return;
             foreach (PortState port in ports)
             {
+                if (port == null || port.port == null) continue;
                 if (!graph.TryGetPortRect(nodeIndex, port.port.name, port.port.direction, out Rect rect)) continue;
                 Vector2 center = rect.center;
                 float radius = Mathf.Max(Settings.MinimumSocketRadius / graph.Zoom, Settings.SocketRadius);

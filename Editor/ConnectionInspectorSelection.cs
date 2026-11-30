@@ -9,7 +9,7 @@ namespace PiDev.NodeGraph.Editor
     public class ConnectionInspectorBinding
     {
         public UnityEngine.Object Owner;
-        public Func<GraphConnection?> Connection;
+        public Func<GraphConnection> Connection;
         public Func<string> GetAppearance;
         public Action<string> SetAppearance;
         public ConnectionDrawerSettings Defaults;
@@ -29,13 +29,13 @@ namespace PiDev.NodeGraph.Editor
         public override void OnInspectorGUI()
         {
             ConnectionInspectorBinding binding = ((ConnectionInspectorSelection)target).Binding;
-            GraphConnection? selected = binding?.Connection?.Invoke();
-            if (binding?.Owner == null || !selected.HasValue)
+            GraphConnection selected = binding?.Connection?.Invoke();
+            if (binding?.Owner == null || selected == null)
             {
                 EditorGUILayout.HelpBox("This connection is no longer available.", MessageType.Info);
                 return;
             }
-            GraphConnection connection = selected.Value;
+            GraphConnection connection = selected;
             EditorGUILayout.LabelField($"{connection.sourceNode}.{connection.outputName} → " +
                 $"{connection.targetNode}.{connection.inputName}");
             if (binding.SetAppearance == null || binding.Defaults == null) return;

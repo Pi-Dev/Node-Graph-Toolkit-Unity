@@ -53,7 +53,7 @@ namespace PiDev.NodeGraph.Editor.Views
             AssemblyReloadEvents.beforeAssemblyReload += ReleaseAllTextures;
         }
 
-        private struct PropertyLayout
+        private class PropertyLayout
         {
             public string path;
             public string name;
@@ -61,6 +61,8 @@ namespace PiDev.NodeGraph.Editor.Views
             public float offset;
             public float height;
             public float labelWidth;
+            public bool hideLabel;
+            public NodeCustomProperty customProperty;
         }
 
         public InspectorNodeDrawer(NodeGraphView graphView, IGraphNodeData node, int index,
@@ -157,6 +159,7 @@ namespace PiDev.NodeGraph.Editor.Views
                     controlName = "NodeBody-" + nodeIndex + "-" + field.propertyPath,
                     offset = offset,
                     height = height,
+                    hideLabel = member != null && member.IsDefined(typeof(NodeHideLabelAttribute), true),
                     labelWidth = EditorStyles.label.CalcSize(new GUIContent(
                         ObjectNames.NicifyVariableName(field.name))).x + 8f
                 });
@@ -164,6 +167,23 @@ namespace PiDev.NodeGraph.Editor.Views
                 if (attribute != null)
                     portRows[(attribute.Name ?? member.Name, attribute.Direction)] = offset;
                 offset += height;
+            }
+            foreach (NodeCustomProperty customProperty in CustomProperties)
+            {
+                if (customProperty == null || customProperty.valueType == null) continue;
+                if (rendered++ > 0) offset += 4f;
+                propertyLayout.Add(new PropertyLayout
+                {
+                    name = customProperty.name,
+                    controlName = "NodeBody-" + nodeIndex + "-" + customProperty.name,
+                    offset = offset,
+                    height = Settings.FieldHeight,
+                    labelWidth = EditorStyles.label.CalcSize(new GUIContent(customProperty.label)).x + 8f,
+                    customProperty = customProperty
+                });
+                if (!string.IsNullOrEmpty(customProperty.portName) && customProperty.portDirection.HasValue)
+                    portRows[(customProperty.portName, customProperty.portDirection.Value)] = offset;
+                offset += Settings.FieldHeight;
             }
             cachedAfterOffset = offset + (AfterPropertiesHeight > 0f && rendered > 0 ? 4f : 0f);
             cachedBodyHeight = cachedAfterOffset + Mathf.Max(0f, AfterPropertiesHeight);
@@ -476,6 +496,19 @@ namespace PiDev.NodeGraph.Editor.Views
             EditorGUI.BeginChangeCheck();
             foreach (PropertyLayout rowLayout in propertyLayout)
             {
+                if (rowLayout.customProperty != null)
+                {
+                    Rect customRect = new Rect(body.x, body.y + rowLayout.offset, body.width, rowLayout.height);
+                    float previousLabelWidth = EditorGUIUtility.labelWidth;
+                    EditorGUIUtility.labelWidth = rowLayout.labelWidth;
+                    try
+                    {
+                        GUI.SetNextControlName(rowLayout.controlName);
+                        DrawCustomProperty(customRect, rowLayout.customProperty);
+                    }
+                    finally { EditorGUIUtility.labelWidth = previousLabelWidth; }
+                    continue;
+                }
                 SerializedProperty field = root.serializedObject.FindProperty(rowLayout.path);
                 if (field == null)
                 {
@@ -490,6 +523,7 @@ namespace PiDev.NodeGraph.Editor.Views
                     GUI.SetNextControlName(rowLayout.controlName);
                     if (PropertyDrawers.TryGetValue(rowLayout.name, out PropertyRule rule)) rule.Draw(row, field);
                     else if (field.propertyType == SerializedPropertyType.Enum) DrawEnumPopup(row, field);
+                    else if (rowLayout.hideLabel) EditorGUI.PropertyField(row, field, GUIContent.none, true);
                     else source.DrawNodeProperty(row, field, node, nodeIndex);
                 }
                 finally { EditorGUIUtility.labelWidth = previous; }
@@ -506,6 +540,70 @@ namespace PiDev.NodeGraph.Editor.Views
                     body.width, AfterPropertiesHeight));
             if (eventType == EventType.MouseUp || eventType == EventType.KeyUp)
                 InvalidatePropertyLayout();
+        }
+
+        private void DrawCustomProperty(Rect rect, NodeCustomProperty property)
+        {
+            Type type = property.valueType;
+            GUIContent label = new GUIContent(property.label);
+            if (TryGetConnectedInput(property, out string connectedName))
+            {
+                using (new EditorGUI.DisabledScope(true)) EditorGUI.TextField(rect, label, connectedName);
+                return;
+            }
+
+            EditorGUI.BeginChangeCheck();
+            object edited = property.value;
+            if (type == typeof(float)) edited = EditorGUI.FloatField(rect, label, property.value == null ? 0f : (float)property.value);
+            else if (type == typeof(int)) edited = EditorGUI.IntField(rect, label, property.value == null ? 0 : (int)property.value);
+            else if (type == typeof(bool)) edited = EditorGUI.Toggle(rect, label, property.value != null && (bool)property.value);
+            else if (type == typeof(string)) edited = EditorGUI.TextField(rect, label, (string)property.value ?? string.Empty);
+            else if (type == typeof(Color)) edited = EditorGUI.ColorField(rect, label, property.value == null ? Color.white : (Color)property.value);
+            else if (type == typeof(Vector2)) edited = EditorGUI.Vector2Field(rect, label, property.value == null ? Vector2.zero : (Vector2)property.value);
+            else if (type == typeof(Vector3)) edited = EditorGUI.Vector3Field(rect, label, property.value == null ? Vector3.zero : (Vector3)property.value);
+            else if (type == typeof(Vector4)) edited = EditorGUI.Vector4Field(rect, label, property.value == null ? Vector4.zero : (Vector4)property.value);
+            else if (type.IsEnum) edited = EditorGUI.EnumPopup(rect, label,
+                property.value == null ? (Enum)Activator.CreateInstance(type) : (Enum)property.value);
+            else if (typeof(UnityEngine.Object).IsAssignableFrom(type))
+                edited = EditorGUI.ObjectField(rect, label, property.value as UnityEngine.Object, type, true);
+            else EditorGUI.LabelField(rect, label, new GUIContent("Unsupported type: " + type.Name));
+
+            if (!EditorGUI.EndChangeCheck() || property.setValue == null) return;
+            UnityEngine.Object undoTarget = graphView.Graph as UnityEngine.Object;
+            if (undoTarget != null) Undo.RecordObject(undoTarget, "Edit node property");
+            property.setValue(edited);
+            property.value = edited;
+        }
+
+        private bool TryGetConnectedInput(NodeCustomProperty property, out string connectedName)
+        {
+            connectedName = null;
+            if (property.portDirection != PortDirection.Input || string.IsNullOrEmpty(property.portName))
+                return false;
+            INodeGraph graph = graphView.Graph;
+            if (graph == null || graph is UnityEngine.Object unityGraph && unityGraph == null) return false;
+            foreach (GraphConnection connection in graph.Connections)
+            {
+                if (connection == null) continue;
+                if (connection.targetNode != nodeIndex || !string.Equals(connection.inputName,
+                    property.portName, StringComparison.OrdinalIgnoreCase) || connection.sourceNode < 0 ||
+                    connection.sourceNode >= graph.NodeCount) continue;
+                IGraphNodeData sourceNode = graph.GetNode(connection.sourceNode);
+                if (sourceNode == null) continue;
+                string sourceTitle = string.IsNullOrEmpty(sourceNode.title) ? sourceNode.typeName : sourceNode.title;
+                string outputLabel = connection.outputName;
+                if (graphView.GetNodeDrawer(connection.sourceNode) is NodeDrawer sourceDrawer)
+                    foreach (PortState port in sourceDrawer.Ports)
+                        if (port != null && port.port != null && port.port.direction == PortDirection.Output &&
+                            string.Equals(port.port.name, connection.outputName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            outputLabel = port.port.label ?? port.port.name;
+                            break;
+                        }
+                connectedName = string.IsNullOrEmpty(sourceTitle) ? outputLabel : sourceTitle + "." + outputLabel;
+                return true;
+            }
+            return false;
         }
 
         private void DrawEnumPopup(Rect rect, SerializedProperty property)

@@ -36,6 +36,9 @@ namespace PiDev.NodeGraph
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field)]
     public class NodeTitleAttribute : Attribute { }
 
+    [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = true)]
+    public class NodeHideLabelAttribute : Attribute { }
+
     [AttributeUsage(AttributeTargets.Class, Inherited = true)]
     public class NodeSizeAttribute : Attribute
     {
@@ -100,6 +103,7 @@ namespace PiDev.NodeGraph
     {
         public string Name { get; }
         public string Label { get; set; }
+        public bool DefaultConnection { get; set; }
         public abstract PortDirection Direction { get; }
         protected PortAttribute(string name = null) { Name = name; }
     }
@@ -108,6 +112,10 @@ namespace PiDev.NodeGraph
     {
         public override PortDirection Direction => PortDirection.Input;
         public InputAttribute(string name = null) : base(name) { }
+        public InputAttribute(string name, bool defaultConnection) : base(name)
+        {
+            DefaultConnection = defaultConnection;
+        }
     }
 
     public class OutputAttribute : PortAttribute
@@ -169,14 +177,15 @@ namespace PiDev.NodeGraph
                                 valueType.Namespace == "UnityEngine" ? valueType.Name : valueType.FullName;
                             result.Add(new Port(attribute.Name ?? member.Name, attribute.Direction,
                                 typeName, attribute.Label ?? attribute.Name ?? member.Name,
-                                IsResult(member)));
+                                IsResult(member), defaultConnection: attribute.DefaultConnection));
                         }
                     }
                     definitions = result.ToArray();
                     cache.Add(type, definitions);
                 }
             }
-            ports.AddRange(definitions);
+            foreach (Port definition in definitions)
+                ports.Add(definition.Copy());
         }
     }
 }
