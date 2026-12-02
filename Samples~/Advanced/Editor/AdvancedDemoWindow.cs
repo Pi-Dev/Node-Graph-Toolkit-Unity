@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using PiDev.NodeGraph.Editor;
 using PiDev.NodeGraph.Editor.Views;
 using PiDev.NodeGraph.Views;
@@ -10,9 +11,29 @@ namespace PiDev.NodeGraph.Demos
 {
     public class AdvancedDemoWindow : SerializableGraphWindow
     {
+        private const float MaterialPreviewResolution = 256f;
+        private const float MeshPreviewResolution = 2048f;
+        private const int MaterialPreviewCacheResolution = 256;
+        private const int MeshPreviewCacheResolution = 512;
         private AdvancedDemoGraph demoGraph;
+        private PreviewRenderUtility materialPreview;
         private PreviewRenderUtility meshPreview;
         private Mesh previewSphere;
+        private readonly Dictionary<int, PreviewCache> previewCaches = new Dictionary<int, PreviewCache>();
+        private AdvancedDemoGraph previewCacheGraph;
+        private int previewCacheNodeCount = -1;
+
+        private class PreviewCache
+        {
+            public Mesh mesh;
+            public Material material;
+            public Quaternion rotation;
+            public Bounds meshBounds;
+            public int materialCrc;
+            public RenderTexture texture;
+            public bool materialBall;
+            public bool valid;
+        }
 
         protected override Type GraphAssetType => typeof(AdvancedDemoGraph);
         protected override string WindowTitle => "Advanced NodeGraph Demo";
@@ -45,19 +66,59 @@ namespace PiDev.NodeGraph.Demos
         }
 
         // One preview scene belongs to the window, not to drawers recreated on graph refresh.
-        internal void DrawMaterialPreview(Rect rect, Material material, Quaternion rotation, float zoom)
+        internal void DrawMaterialPreview(int nodeIndex, Rect rect, Material material, Quaternion rotation)
         {
-            if (material == null || Event.current.type != EventType.Repaint) return;
+            if (Event.current.type != EventType.Repaint) return;
+            PreparePreviewCaches();
+            if (material == null)
+            {
+                ReleasePreviewCache(nodeIndex);
+                return;
+            }
             if (previewSphere == null) previewSphere = CreatePreviewSphere();
-            DrawMeshPreview(rect, previewSphere, material, rotation, zoom);
+            DrawPreview(nodeIndex, rect, previewSphere, material, rotation, true);
         }
 
-        internal void DrawMeshPreview(Rect rect, Mesh mesh, Material material, Quaternion rotation, float zoom)
+        internal void DrawMeshPreview(int nodeIndex, Rect rect, Mesh mesh, Material material, Quaternion rotation)
         {
-            if (mesh == null || material == null || Event.current.type != EventType.Repaint) return;
-            if (meshPreview == null) meshPreview = new PreviewRenderUtility();
-            float radius = Mathf.Max(0.01f, mesh.bounds.extents.magnitude);
-            Camera camera = meshPreview.camera;
+            DrawPreview(nodeIndex, rect, mesh, material, rotation, false);
+        }
+
+        private void DrawPreview(int nodeIndex, Rect rect, Mesh mesh, Material material,
+            Quaternion rotation, bool materialBall)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            PreparePreviewCaches();
+            if (mesh == null || material == null)
+            {
+                ReleasePreviewCache(nodeIndex);
+                return;
+            }
+
+            PreviewCache cache = GetPreviewCache(nodeIndex);
+            Bounds bounds = mesh.bounds;
+            int materialCrc = material.ComputeCRC();
+            if (cache.valid && cache.texture != null && cache.texture.IsCreated() &&
+                cache.materialBall == materialBall &&
+                cache.mesh == mesh && cache.material == material &&
+                cache.rotation == rotation && cache.meshBounds.Equals(bounds) &&
+                cache.materialCrc == materialCrc)
+            {
+                GUI.DrawTexture(rect, cache.texture, ScaleMode.ScaleToFit);
+                return;
+            }
+
+            PreviewRenderUtility previewUtility = materialBall ? materialPreview : meshPreview;
+            if (previewUtility == null)
+            {
+                previewUtility = new PreviewRenderUtility();
+                if (materialBall) materialPreview = previewUtility;
+                else meshPreview = previewUtility;
+            }
+            float previewResolution = materialBall ? MaterialPreviewResolution : MeshPreviewResolution;
+            int cacheResolution = materialBall ? MaterialPreviewCacheResolution : MeshPreviewCacheResolution;
+            float radius = Mathf.Max(0.01f, bounds.extents.magnitude);
+            Camera camera = previewUtility.camera;
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = Color.clear;
             camera.fieldOfView = 30f;
@@ -66,16 +127,115 @@ namespace PiDev.NodeGraph.Demos
             camera.transform.position = new Vector3(0f, 0f,
                 -radius / Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad) * 0.8f);
             camera.transform.LookAt(Vector3.zero);
-            meshPreview.ambientColor = Color.gray;
-            meshPreview.lights[0].intensity = 1.4f;
-            meshPreview.lights[0].transform.rotation = Quaternion.Euler(30f, -35f, 0f);
-            meshPreview.BeginPreview(new Rect(0f, 0f,
-                Mathf.Max(1f, rect.width * zoom), Mathf.Max(1f, rect.height * zoom)), GUIStyle.none);
-            meshPreview.DrawMesh(mesh,
-                Matrix4x4.Rotate(rotation) * Matrix4x4.Translate(-mesh.bounds.center), material, 0);
-            meshPreview.Render(true);
-            Texture image = meshPreview.EndPreview();
-            GUI.DrawTexture(rect, image, ScaleMode.ScaleToFit);
+            previewUtility.ambientColor = Color.gray;
+            previewUtility.lights[0].intensity = 1.4f;
+            previewUtility.lights[0].transform.rotation = Quaternion.Euler(30f, -35f, 0f);
+            Texture image = null;
+            bool previewStarted = false;
+            try
+            {
+                // Each utility keeps one stable target size for its preview type.
+                float previewPoints = previewResolution / EditorGUIUtility.pixelsPerPoint;
+                previewUtility.BeginPreview(new Rect(0f, 0f, previewPoints, previewPoints), GUIStyle.none);
+                previewStarted = true;
+                previewUtility.DrawMesh(mesh,
+                    Matrix4x4.Rotate(rotation) * Matrix4x4.Translate(-bounds.center), material, 0);
+                previewUtility.Render(true);
+            }
+            finally
+            {
+                if (previewStarted) image = previewUtility.EndPreview();
+            }
+            if (image == null) return;
+
+            EnsurePreviewCacheTexture(cache, cacheResolution);
+            RenderTexture previousActive = RenderTexture.active;
+            try
+            {
+                Graphics.Blit(image, cache.texture);
+                cache.texture.GenerateMips();
+            }
+            finally
+            {
+                RenderTexture.active = previousActive;
+            }
+            cache.mesh = mesh;
+            cache.material = material;
+            cache.rotation = rotation;
+            cache.meshBounds = bounds;
+            cache.materialCrc = materialCrc;
+            cache.materialBall = materialBall;
+            cache.valid = true;
+            GUI.DrawTexture(rect, cache.texture, ScaleMode.ScaleToFit);
+        }
+
+        private void PreparePreviewCaches()
+        {
+            if (previewCacheGraph != demoGraph)
+            {
+                ReleaseAllPreviewCaches();
+                previewCacheGraph = demoGraph;
+                previewCacheNodeCount = -1;
+            }
+
+            if (demoGraph == null || previewCacheNodeCount == demoGraph.NodeCount) return;
+            for (int i = demoGraph.NodeCount; i < previewCacheNodeCount; i++)
+                ReleasePreviewCache(i);
+            previewCacheNodeCount = demoGraph.NodeCount;
+        }
+
+        private PreviewCache GetPreviewCache(int nodeIndex)
+        {
+            if (!previewCaches.TryGetValue(nodeIndex, out PreviewCache cache))
+            {
+                cache = new PreviewCache();
+                previewCaches.Add(nodeIndex, cache);
+            }
+            return cache;
+        }
+
+        private static void EnsurePreviewCacheTexture(PreviewCache cache, int resolution)
+        {
+            if (cache.texture != null && cache.texture.width != resolution)
+            {
+                ReleasePreviewCacheTexture(cache);
+            }
+            if (cache.texture == null)
+            {
+                cache.texture = new RenderTexture(resolution, resolution, 0, RenderTextureFormat.ARGB32)
+                {
+                    name = "Advanced Node Graph Preview Cache",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Trilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                    useMipMap = true,
+                    autoGenerateMips = false
+                };
+            }
+            if (cache.texture.IsCreated()) return;
+            cache.texture.Create();
+        }
+
+        private void ReleasePreviewCache(int nodeIndex)
+        {
+            if (!previewCaches.TryGetValue(nodeIndex, out PreviewCache cache)) return;
+            ReleasePreviewCacheTexture(cache);
+            previewCaches.Remove(nodeIndex);
+        }
+
+        private void ReleaseAllPreviewCaches()
+        {
+            foreach (PreviewCache cache in previewCaches.Values)
+                ReleasePreviewCacheTexture(cache);
+            previewCaches.Clear();
+        }
+
+        private static void ReleasePreviewCacheTexture(PreviewCache cache)
+        {
+            if (cache.texture == null) return;
+            cache.texture.Release();
+            DestroyImmediate(cache.texture);
+            cache.texture = null;
         }
 
         private static Mesh CreatePreviewSphere()
@@ -122,8 +282,13 @@ namespace PiDev.NodeGraph.Demos
 
         protected new void OnDisable()
         {
+            materialPreview?.Cleanup();
+            materialPreview = null;
             meshPreview?.Cleanup();
             meshPreview = null;
+            ReleaseAllPreviewCaches();
+            previewCacheGraph = null;
+            previewCacheNodeCount = -1;
             if (previewSphere != null) DestroyImmediate(previewSphere);
             previewSphere = null;
             base.OnDisable();

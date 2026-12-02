@@ -253,8 +253,8 @@ namespace PiDev.NodeGraph.Demos
 
             if (evt.type == EventType.Repaint && graph.Graph is AdvancedDemoGraph asset &&
                 asset.TryGetOutputValue(nodeIndex, "Material", out object value))
-                window.DrawMaterialPreview(preview, value as Material,
-                    Quaternion.Euler(angles.y, angles.x, 0f), graph.Zoom);
+                window.DrawMaterialPreview(nodeIndex, preview, value as Material,
+                    Quaternion.Euler(angles.y, angles.x, 0f));
         }
 
         public override bool CanAcceptConnectionDrop(PortDirection direction, string typeName) =>
@@ -361,8 +361,8 @@ namespace PiDev.NodeGraph.Demos
                     if (link != null && link.targetNode == nodeIndex && link.inputName == "Material" &&
                         asset.TryGetOutputValue(link.sourceNode, link.outputName, out object value))
                     { material = value as Material; break; }
-            window.DrawMeshPreview(preview, model.mesh, material,
-                Quaternion.Euler(angles.y, angles.x, 0f), graph.Zoom);
+            window.DrawMeshPreview(nodeIndex, preview, model.mesh, material,
+                Quaternion.Euler(angles.y, angles.x, 0f));
             if (material == null) GUI.Label(preview, "Connect a Material", EditorStyles.centeredGreyMiniLabel);
         }
     }
