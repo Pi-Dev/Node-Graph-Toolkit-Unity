@@ -360,7 +360,6 @@ namespace PiDev.NodeGraph.Editor
             if (string.IsNullOrEmpty(path)) return;
             var asset = ScriptableObject.CreateInstance(GraphAssetType);
             AssetDatabase.CreateAsset(asset, path);
-            AssetDatabase.SaveAssets();
             Selection.activeObject = asset;
             OpenGraph(asset);
         }
